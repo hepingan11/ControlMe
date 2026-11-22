@@ -1,8 +1,11 @@
 data/auto-reply.json
+data/auto-reply.json.tmp
 data/knowledge-base.json
 data/experiences.json
 data/tasks.json
 node_modules/
+data/conversations/
+data/companion-memory/
 minecraft-ai-mod/build/
 minecraft-ai-mod/build-manual/
 minecraft-ai-mod/.gradle/

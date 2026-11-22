@@ -13,6 +13,7 @@
   },
   "depends": {
     "fabricloader": ">=0.16.0",
+    "fabric-rendering-v1": ">=25.3.1",
     "minecraft": "~26.2-",
     "java": ">=25"
   },

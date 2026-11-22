@@ -1,6 +1,8 @@
 ﻿import { getInventory, startBlueprintBuild } from "../minecraft/minecraft-mod-api.mjs";
 import { listLitematicNames, readLitematic } from "./litematic-blueprint.mjs";
-import { registerOperationTool } from "./minecraft-operation-tool.mjs";
+import { getState, inspectBlocks } from "../minecraft/minecraft-mod-api.mjs";
+import { scopedWorld } from "../core/collection-goals.mjs";
+import { canSupplyWood, supplyBlueprintWood } from "./minecraft-build-wood.mjs";
 
 const POSITION_SCHEMA = {
   type: "object",
@@ -62,6 +64,7 @@ function adjacent(pos, direction) { return { x: pos.x + direction[1], y: pos.y +
 function inventoryMaterials(inventory) {
   const counts = new Map();
   for (const entry of inventory?.items || []) {
+    if (entry.slot >= 36) continue;
     const id = String(entry.itemId || "");
     const count = Number(entry.count || 0);
     if (id && Number.isFinite(count)) counts.set(id, (counts.get(id) || 0) + count);
@@ -87,6 +90,18 @@ async function inspectAll(window, dimension, positions, signal) {
   return map;
 }
 
+async function remainingMaterials(window, dimension, targets, signal) {
+  const world = await inspectAll(window, dimension, targets.map(({ x, y, z }) => ({ x, y, z })), signal);
+  const needed = {};
+  for (const target of targets) {
+    const observed = world.get(key(target));
+    if (observed?.loaded && observed.blockId === target.blockId
+        && (target.blockState === target.blockId || observed.blockState === target.blockState)) continue;
+    needed[target.blockId] = (needed[target.blockId] ?? 0) + 1;
+  }
+  return needed;
+}
+
 function chooseFace(target, world) {
   for (const direction of DIRECTIONS) {
     const support = world.get(key(adjacent(target, direction)));
@@ -96,8 +111,8 @@ function chooseFace(target, world) {
 }
 
 function sortedTargets(targets) {
-  return [...targets].sort((a, b) => Number(isAttached(a.blockId)) - Number(isAttached(b.blockId)
-    || a.y - b.y || a.z - b.z || a.x - b.x));
+  return [...targets].sort((a, b) => Number(isAttached(a.blockId)) - Number(isAttached(b.blockId))
+    || a.y - b.y || a.z - b.z || a.x - b.x);
 }
 
 async function moveToTarget(window, target, dimension, signal) {
@@ -137,7 +152,9 @@ async function updateTask(taskState, id, patch) {
 }
 
 /** Execute a Litematica plan through the existing authoritative Mod actions. */
-export async function runBlueprintBuild(window, args, { taskState = null, eventQueue = null, signal, existingTask = null, activeTasks = new Map() } = {}) {
+export async function runBlueprintBuild(window, args, {
+  taskState = null, eventQueue = null, signal, existingTask = null, activeTasks = new Map(), woodApi, report,
+} = {}) {
   if (!window?.id) throw new Error("未选择 Minecraft 窗口");
   const blueprint = await readLitematic(args.name, { origin: args.origin, rotation: args.rotation ?? 0, maxBlocks: args.maxBlocks ?? 32_768 });
   const dimension = String(args.dimension).trim();
@@ -157,30 +174,96 @@ export async function runBlueprintBuild(window, args, { taskState = null, eventQ
   const live = { taskId: task.id, controller, cancelled: false, blueprint, dimension, progress: { total: blueprint.blockCount, completed: 0, remaining: blueprint.blockCount, phase: "preflight" } };
   activeTasks.set(task.id, live);
   eventQueue?.publish?.("agent.task_started", { taskId: task.id, kind: "blueprint_build", blueprint: blueprint.name, windowId: window.id });
-  try {
-    const inventory = await getInventory(window);
-    const missing = missingMaterials(blueprint.materials, inventory);
+  const deadline = Date.now() + (args.maxMinutes ?? 15) * 60_000;
+  const targets = sortedTargets(blueprint.targets).map(({ x, y, z, blockId, blockState }) => ({ x, y, z, blockId, blockState }));
+  const total = targets.length;
+  const supply = { logs: {}, planks: {} };
+  let supplySession;
+  let reported = false;
+  const check = () => {
+    controller.signal.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error("建造任务已达到时间上限");
+  };
+  const guardSupply = async () => {
+    check();
+    if (JSON.stringify(scopedWorld(await getState(window))) !== supplySession) {
+      throw new Error("补木期间账号、存档或维度已切换");
+    }
+    check();
+  };
+  const updateProgress = async (patch) => {
+    Object.assign(live.progress, patch);
+    await updateTask(taskState, task.id, { progress: { ...live.progress } });
+  };
+  const supplyProgress = async (phase, info) => {
+    await updateProgress({ phase, supplyTarget: info });
+    eventQueue?.publish?.("agent.build_supply", { taskId: task.id, phase, ...info }, { windowId: window.id });
+  };
+  const prepareMaterials = async () => {
+    check();
+    let inventory = await getInventory(window);
+    let needed = blueprint.materials;
+    let missing = missingMaterials(needed, inventory);
+    if (Object.keys(missing).length) {
+      needed = await remainingMaterials(window, dimension, targets, controller.signal);
+      missing = missingMaterials(needed, inventory);
+    }
+    if (woodApi && canSupplyWood(missing)) {
+      const scope = scopedWorld(await getState(window));
+      if (!scope || scope.world !== dimension) throw new Error("无法确认当前施工存档，请检查 Mod 和世界连接");
+      supplySession ??= JSON.stringify(scope);
+      await guardSupply();
+      const result = await supplyBlueprintWood(window, {
+        needed, missing, inventory, origin: blueprint.origin, targets, dimension, api: woodApi, signal: controller.signal,
+        guard: guardSupply, deadline,
+        logsAlreadyGathered: Object.values(supply.logs).reduce((sum, count) => sum + count, 0),
+        progress: async (phase, info) => {
+          await supplyProgress(phase, info);
+          if (!reported && report) {
+            reported = true;
+            try { await report(window, "建造材料不足，我会先补齐木料，再继续施工。"); } catch {}
+          }
+        },
+      });
+      for (const kind of ["logs", "planks"]) {
+        for (const [itemId, quantity] of Object.entries(result[kind])) supply[kind][itemId] = (supply[kind][itemId] ?? 0) + quantity;
+      }
+      await guardSupply();
+      inventory = await getInventory(window);
+      needed = await remainingMaterials(window, dimension, targets, controller.signal);
+      missing = missingMaterials(needed, inventory);
+      await supplyProgress("wood_ready", { supply, missing });
+    }
     if (Object.keys(missing).length && !args.allowPartial) throw new Error(`蓝图材料不足：${JSON.stringify(missing)}`);
-    const targets = sortedTargets(blueprint.targets).map((target) => ({ x: target.x, y: target.y, z: target.z, blockId: target.blockId, blockState: target.blockState }));
-    const total = targets.length;
-    await updateTask(taskState, task.id, { progress: { total, completed: 0, remaining: total, phase: "dispatching", materials: blueprint.materials, missing } });
-    const result = await startBlueprintBuild(window, { dimension, targets, allowBreaking: args.allowBreaking === true }, {
-      signal: controller.signal,
-      timeoutMs: Math.max(60_000, Number(args.maxMinutes || 30) * 60_000),
-      onStarted: async (live) => {
-        live.operationId = live.id;
-        await updateTask(taskState, task.id, { progress: { total: live.total, completed: live.completed, remaining: live.remaining, phase: live.state, operationId: live.id } });
-      },
-      onProgress: async (live) => {
-        const progress = { total: live.total, completed: live.completed, remaining: live.remaining, phase: live.state, current: live.current, blockState: live.currentBlockState };
-        await updateTask(taskState, task.id, { progress });
-        eventQueue?.publish?.("agent.task_progress", { taskId: task.id, kind: "blueprint_build", ...progress });
-      },
-    });
+    return missing;
+  };
+  try {
+    const startBuilding = async (missing) => {
+      if (supplySession) await guardSupply();
+      check();
+      await updateProgress({ phase: "dispatching", materials: blueprint.materials, missing, supply });
+      check();
+      return startBlueprintBuild(window, { dimension, targets, allowBreaking: args.allowBreaking === true }, {
+        signal: controller.signal,
+        timeoutMs: Math.max(1, deadline - Date.now()),
+        onStarted: async (operation) => {
+          await updateProgress({ total: operation.total, completed: operation.completed, remaining: operation.remaining, phase: operation.state, operationId: operation.id });
+        },
+        onProgress: async (operation) => {
+          const progress = { total: operation.total, completed: operation.completed, remaining: operation.remaining, phase: operation.state, current: operation.current, blockState: operation.currentBlockState };
+          await updateProgress(progress);
+          eventQueue?.publish?.("agent.task_progress", { taskId: task.id, kind: "blueprint_build", ...progress });
+        },
+      });
+    };
+    let result = await startBuilding(await prepareMaterials());
+    if (result.ok === false && woodApi && result.executionError === "背包中没有指定的放置物品") {
+      result = await startBuilding(await prepareMaterials());
+    }
     if (result.ok === false) throw new Error(result.executionError || "蓝图建造失败");
     const completed = Number(result.blueprint?.completed ?? total);
-    const finished = { ok: true, taskId: task.id, blueprint: blueprint.name, origin: blueprint.origin, rotation: blueprint.rotation, total, placed: completed, materials: blueprint.materials, stateVerification: "mod_block_state_readback" };
-    if (taskState) await taskState.update(task.id, { status: "succeeded", finishedAt: new Date().toISOString(), progress: { total, completed, remaining: 0, phase: "completed" }, failure: null });
+    const finished = { ok: true, taskId: task.id, blueprint: blueprint.name, origin: blueprint.origin, rotation: blueprint.rotation, total, placed: completed, materials: blueprint.materials, supply, stateVerification: "mod_block_state_readback" };
+    if (taskState) await taskState.update(task.id, { status: "succeeded", finishedAt: new Date().toISOString(), progress: { ...live.progress, total, completed, remaining: 0, phase: "completed", supply }, failure: null });
     eventQueue?.publish?.("agent.task_finished", { taskId: task.id, kind: "blueprint_build", status: "succeeded", placed: completed });
     return finished;
   } catch (error) {
@@ -195,7 +278,7 @@ export async function runBlueprintBuild(window, args, { taskState = null, eventQ
   }
 }
 
-export function registerBlueprintTools(registry, { taskState = null, eventQueue = null, activeTasks = new Map() } = {}) {
+export function registerBlueprintTools(registry, { taskState = null, eventQueue = null, activeTasks = new Map(), woodApi, report } = {}) {
   registry.register({
     name: "minecraft_blueprints",
     description: "列出后端允许目录中可用的 .litematic 文件名。开始建造前应先调用此工具，使用返回的实际文件名。",
@@ -205,10 +288,10 @@ export function registerBlueprintTools(registry, { taskState = null, eventQueue 
   });
   registry.register({
     name: "minecraft_build_blueprint",
-    description: "读取后端受限蓝图目录中的 .litematic 文件，预检查材料，比较当前世界并按支撑顺序移动、清障和放置方块。大型建造会创建可查询、可停止、可续跑任务；必须先观察获得 dimension 和明确 origin。",
+    description: "按指定 .litematic 蓝图建造。缺少原木、菌柄或对应木板时，会在施工点附近采集和合成所需木料，核验背包后继续施工。必须先观察获得 dimension 和明确 origin。",
     parameters: BUILD_SCHEMA,
     timeoutMs: 15 * 60_000,
-    handler: (args, context) => runBlueprintBuild(context.window, args, { taskState, eventQueue, signal: context.signal, activeTasks }),
+    handler: (args, context) => runBlueprintBuild(context.window, args, { taskState, eventQueue, signal: context.signal, activeTasks, woodApi, report }),
   });
   registry.register({
     name: "minecraft_build_status",
@@ -221,8 +304,9 @@ export function registerBlueprintTools(registry, { taskState = null, eventQueue 
     name: "minecraft_build_stop",
     description: "停止正在执行的蓝图建造任务，并保留已完成进度以便后续续跑。",
     parameters: { type: "object", properties: { taskId: { type: "string", minLength: 1, maxLength: 100 } }, required: ["taskId"], additionalProperties: false },
-    handler: async (args) => {
+    handler: async (args, context) => {
       const current = taskState?.get(args.taskId);
+      if (current && (current.kind !== "blueprint_build" || current.windowId !== String(context.window?.id))) throw new Error("目标不是当前窗口的蓝图任务");
       if (current && ["succeeded", "failed", "cancelled"].includes(current.status)) return current;
       const active = activeTasks.get(args.taskId);
       if (active) { active.cancelled = true; active.controller.abort("用户停止蓝图建造"); }

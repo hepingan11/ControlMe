@@ -8,14 +8,20 @@ const position = {
 const dimension = { type: "string", pattern: "^[a-z0-9_.-]+:[a-z0-9_./-]+$", maxLength: 128 };
 const schema = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 
-export const SCAN_BLOCKS_SCHEMA = schema({
-  ...position,
-  blocks: { type: "array", minItems: 1, maxItems: 16, items: blockId },
+const scanRange = {
   radius: { type: "integer", minimum: 1, maximum: 64 },
   verticalRadius: { type: "integer", minimum: 1, maximum: 32 },
+};
+export const SCAN_RANGE_SCHEMA = schema(scanRange, ["radius", "verticalRadius"]);
+export const DEFAULT_SCAN_RANGE = Object.freeze({ radius: scanRange.radius.maximum, verticalRadius: scanRange.verticalRadius.maximum });
+
+export const SCAN_BLOCKS_SCHEMA = schema({
+  ...position,
+  ...scanRange,
+  blocks: { type: "array", minItems: 1, maxItems: 16, items: blockId },
   maxResults: { type: "integer", minimum: 1, maximum: 256 },
 });
-export const BREAK_BLOCK_SCHEMA = schema({ ...position, dimension, expectedBlockId: blockId }, ["x", "y", "z", "dimension", "expectedBlockId"]);
+export const BREAK_BLOCK_SCHEMA = schema({ ...position, dimension, expectedBlockId: blockId, naturalLeaf: { type: "boolean" } }, ["x", "y", "z", "dimension", "expectedBlockId"]);
 export const PLACE_BLOCK_SCHEMA = schema({
   ...position, dimension, itemId: blockId,
   face: { type: "string", enum: ["up", "down", "north", "south", "east", "west"] },

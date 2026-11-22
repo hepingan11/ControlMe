@@ -1,0 +1,40 @@
+<div id="tracePage">
+  <div class="trace-notice"><span class="status-dot"></span><span id="traceConnection" role="status">正在读取对话追踪…</span><span class="trace-notice-copy">展示真实执行记录与模型可见输出；不记录模型内部思维链。密钥由后端脱敏。</span></div>
+  <div class="panel trace-token-total"><span>总 Token 消耗量</span><strong id="traceTotalTokens">—</strong></div>
+  <div class="trace-layout">
+    <aside class="panel trace-history" aria-label="对话历史">
+      <div class="panel-header"><div><p class="panel-kicker">CONVERSATIONS</p><h3>触发记录 <small id="traceCount">0</small></h3></div><label class="trace-follow"><input id="traceFollow" type="checkbox" checked />跟随最新</label></div>
+      <div class="trace-filters"><input id="traceSearch" type="search" placeholder="搜索消息、玩家或模型" aria-label="搜索对话" /><select id="traceStatus" aria-label="筛选对话状态"><option value="">全部状态</option><option value="running">进行中</option><option value="success">已完成</option><option value="warning">部分失败</option><option value="error">失败</option><option value="skipped">已跳过</option><option value="interrupted">已中断</option></select></div>
+      <div id="traceList" class="trace-list"><div class="loading-state">正在加载触发记录…</div></div>
+      <p class="trace-retention" id="traceRetention">只保留最新 50 次触发，较早的记录会自动清理，重启后仍可查看保留的记录。</p>
+    </aside>
+    <section class="trace-detail" aria-label="对话执行详情">
+      <div id="traceEmpty" class="panel trace-empty"><span>◌</span><h3>等待一次新的对话</h3><p>在游戏中使用配置的触发名称与 AI 对话，执行过程会在这里自动出现。</p><a href="/settings" class="text-button" data-route>前往自动回复设置 →</a></div>
+      <div id="traceContent" hidden>
+        <article class="panel trace-summary"><div class="panel-header"><div><p class="panel-kicker" id="traceIdentity">EXECUTION TRACE</p><h3 id="traceMessage"></h3></div><span id="traceBadge" class="trace-badge"></span></div><div id="traceMetrics" class="trace-metrics"></div><div class="trace-outcome" id="traceOutcome"></div><div id="traceLimitWarning" class="trace-limit-warning" hidden></div></article>
+        <section class="panel trace-flow" aria-labelledby="traceFlowTitle">
+          <header class="trace-flow-header">
+            <h3 id="traceFlowTitle">执行流程</h3>
+            <span class="trace-flow-status" id="traceFlowStatus" role="status"></span>
+          </header>
+          <div class="trace-flow-diagram">
+            <ol class="trace-flow-steps" id="traceFlowSteps"></ol>
+            <div id="traceFlowLoop" class="trace-flow-loop" hidden>
+              <svg viewBox="0 0 120 16" preserveAspectRatio="none" aria-hidden="true"><path class="trace-flow-loop-path" d="M119 1c0 7-5 12-12 12H13C6 13 1 8 1 1"/><path d="m1 1 5 4m-5-4v7"/></svg>
+              <button class="trace-flow-feedback" id="traceFlowFeedback" type="button">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7 3.5 10.5 7 14m-3.5-3.5H13a3.5 3.5 0 0 0 0-7h-2"/></svg>
+                <span></span>
+              </button>
+            </div>
+          </div>
+          <footer class="trace-flow-footer">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4m10-4h4v4m0 6v4h-4m-6 0H3v-4"/><circle cx="10" cy="10" r="2"/></svg>
+            点击节点，定位时间线事件
+          </footer>
+        </section>
+        <div class="trace-timeline-toolbar"><div><h3>执行时间线</h3><span id="traceStage"></span></div><div class="trace-timeline-actions"><button class="text-button" type="button" id="traceExpand">展开全部</button><button class="text-button" type="button" id="traceCollapse">收起全部</button><button class="outline-button" type="button" id="traceExport">导出 JSON</button></div></div>
+        <div id="traceTimeline" class="trace-timeline" aria-live="polite" aria-relevant="additions text"></div>
+      </div>
+    </section>
+  </div>
+</div>

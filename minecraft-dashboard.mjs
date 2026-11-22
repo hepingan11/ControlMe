@@ -3,11 +3,11 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { TextDecoder } from "node:util";
+import { decodeLogLine, splitLogLines } from "./src/minecraft/minecraft-log.mjs";
 import { discoverWindows, getEnvironment, getInventory, getMiningStatus, getObservation, getNearbyPlayers, getFollowStatus, setFollowSafety, getVoiceStatus, publicWindow, sendChat, startMining, stopMining, validateMessage, validateMiningPlan, validateFollowPlan } from "./src/minecraft/minecraft-mod-api.mjs";
 import { executeFollowCommand, followCommandFromChat } from "./src/skills/follow-skill.mjs";
 import { executeTeleportCommand, teleportCommandFromChat, validateTeleportPlan } from "./src/skills/teleport-skill.mjs";
-import { AutoReplyService } from "./src/core/auto-reply.mjs";
+import { AutoReplyService, CONFIG_PATH } from "./src/core/auto-reply.mjs";
 import { ToolRegistry } from "./src/core/tool-registry.mjs";
 import { ToolExecutor } from "./src/core/tool-executor.mjs";
 import { registerAtomicTools } from "./src/skills/minecraft-atomic-tools.mjs";
@@ -15,32 +15,43 @@ import { registerCraftingTools } from "./src/skills/minecraft-crafting-tools.mjs
 import { exploreForOre, registerExplorationTools } from "./src/skills/minecraft-exploration-tools.mjs";
 import { chopTrees, registerTreeTools } from "./src/skills/minecraft-tree-tools.mjs";
 import { registerBlueprintTools, runBlueprintBuild } from "./src/skills/minecraft-build-tools.mjs";
-import { stopAtomicOperation } from "./src/minecraft/minecraft-mod-api.mjs";
+import { breakBlock, craftItem, getCraftingRecipes, inspectBlocks, moveTo, quoteOreStands, scanBlocks, stopAtomicOperation } from "./src/minecraft/minecraft-mod-api.mjs";
+import { DEFAULT_SCAN_RANGE } from "./src/minecraft/minecraft-atomic-schema.mjs";
 import { EventQueue } from "./src/core/event-queue.mjs";
 import { MinecraftEventSource } from "./src/minecraft/minecraft-event-source.mjs";
 import { TaskStateStore } from "./src/core/task-state.mjs";
+import { CollectionGoals, COLLECTION_GOAL, scopedWorld } from "./src/core/collection-goals.mjs";
+import { getState } from "./src/minecraft/minecraft-mod-api.mjs";
 import { KnowledgeBase, MAX_ENTRIES } from "./src/core/knowledge-base.mjs";
 import { ExperienceStore, MAX_EXPERIENCES } from "./src/core/experience-store.mjs";
+import { findRoute } from "./web/routes.js";
+import { ConversationTraces, MAX_CONVERSATION_TRACES } from "./src/core/conversation-traces.mjs";
+import { CompanionMemory } from "./src/core/companion-memory.mjs";
+import { registerCommandTool } from "./src/skills/minecraft-command-tool.mjs";
+import { MAX_MODEL_PROFILES } from "./src/core/model-profiles.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "web");
 const PORT = Number.parseInt(process.env.MC_DASHBOARD_PORT ?? "3210", 10) || 3210;
 const HOST = process.env.MC_DASHBOARD_HOST ?? "127.0.0.1";
 const DEFAULT_LOG_PATH = String.raw`G:\Game\[PCL启动器打包]RO26.2性能优化+生电轻量版 1.0.1\.minecraft\versions\[PCL启动器打包]RO26.2性能优化+生电轻量版\logs\latest.log`;
-const decoder = new TextDecoder("gb18030");
 const knowledgeBase = new KnowledgeBase();
 const experienceStore = new ExperienceStore();
+const conversationTraces = new ConversationTraces({ directory: process.env.MC_AI_TRACES_DIR?.trim() || path.join(process.env.MC_AI_CONFIG_PATH?.trim() ? path.dirname(path.resolve(process.env.MC_AI_CONFIG_PATH)) : path.join(ROOT, "data"), "conversations") });
+const traceStreams = new Set();
 const eventQueue = new EventQueue();
 const taskState = new TaskStateStore();
 const eventSource = new MinecraftEventSource({ queue: eventQueue });
-const SKILL_NAMES = ["inventory", "environment", "observe", "mining", "explore_for_ore", "chop_tree", "players", "follow", "teleport", "tasks", "scan_blocks", "move_to", "break_block", "place_block", "recipes", "craft", "build_blueprint", "build_status", "build_stop"];
+const SKILL_NAMES = ["inventory", "environment", "observe", "mining", "explore_for_ore", "chop_tree", "players", "follow", "teleport", "command", "tasks", "scan_blocks", "move_to", "break_block", "place_block", "pillar", "recipes", "craft", "build_blueprint", "build_status", "build_stop"];
 const SKILL_HEADINGS = {
+  command: /^## 技能：minecraft_command\b/mu,
   recipes: /^## 技能：minecraft_recipes\b/mu,
   craft: /^## 技能：minecraft_craft\b/mu,
   scan_blocks: /^## 技能：minecraft_scan_blocks\b/mu,
   move_to: /^## 技能：minecraft_move_to\b/mu,
   break_block: /^## 技能：minecraft_break_block\b/mu,
   place_block: /^## 技能：minecraft_place_block\b/mu,
+  pillar: /^## 技能：minecraft_pillar\b/mu,
   inventory: /^## 技能：minecraft_inventory\b/mu,
   environment: /^## 技能：minecraft_environment\b/mu,
   observe: /^## 技能：minecraft_observe\b/mu,
@@ -90,7 +101,7 @@ function miningPlanFromChat(text) {
 }
 
 async function startMiningAndVerify(window, plan) {
-  const started = await startMining(window, plan);
+  const started = await startConfiguredMining(window, plan);
   await new Promise((resolve) => setTimeout(resolve, 250));
   const status = await getMiningStatus(window);
   const task = status?.mining;
@@ -121,15 +132,15 @@ async function resumeMinecraftTask(task, window) {
   if (task.kind === "ore_exploration") {
     const requested = Number(task.params?.quantity ?? task.goal?.quantity ?? 1);
     const collected = Number(task.progress?.collected ?? 0);
-    return exploreForOre(window, { ...(task.params || task.goal), quantity: Math.max(1, requested - collected) }, { taskState, existingTask: task });
+    return exploreForOre(window, { ...(task.params || task.goal), quantity: Math.max(1, requested - collected) }, { api: scanApi, getAllowThroughWallMining, taskState, existingTask: task });
   }
   if (task.kind === "tree_chopping") {
     const requested = Number(task.params?.quantity ?? task.goal?.quantity ?? 1);
     const collected = Number(task.progress?.collected ?? 0);
-    return chopTrees(window, { ...(task.params || task.goal), quantity: Math.max(1, requested - collected) }, { taskState, existingTask: task });
+    return chopTrees(window, { ...(task.params || task.goal), quantity: Math.max(1, requested - collected) }, { api: scanApi, taskState, existingTask: task });
   }
   if (task.kind === "blueprint_build") {
-    return runBlueprintBuild(window, task.params || task.goal, { taskState, existingTask: task, activeTasks: activeBlueprintTasks, eventQueue });
+    return runBlueprintBuild(window, task.params || task.goal, { ...blueprintOptions, existingTask: task });
   }
   throw new Error(`不支持续跑任务类型：${task.kind}`);
 }
@@ -137,6 +148,18 @@ async function resumeMinecraftTask(task, window) {
 async function cancelMinecraftTask(task, window) {
   if (!task) throw new Error("任务不存在");
   if (String(task.windowId) !== String(window.id)) throw new Error("任务属于另一 Minecraft 窗口");
+  if (task.kind === COLLECTION_GOAL) return collectionGoals.cancel(task);
+  if (["blueprint_build", "ore_exploration"].includes(task.kind)) return cancelLegacyTask(task, window);
+  return collectionGoals.runWrite(window, () => cancelLegacyTask(task, window));
+}
+
+async function resumeTask(task, window) {
+  if (task.kind === COLLECTION_GOAL) return collectionGoals.resume(task, window);
+  if (String(task.windowId) !== String(window.id)) throw new Error("任务属于另一 Minecraft 窗口");
+  return collectionGoals.runWrite(window, () => taskState.resume(task.id, (current) => resumeMinecraftTask(current, window)), undefined, { exclusive: ["blueprint_build", "ore_exploration"].includes(task.kind) });
+}
+
+async function cancelLegacyTask(task, window) {
   if (["pending", "running", "paused", "interrupted"].includes(task.status)) {
     if (task.kind === "ore_exploration") {
       const active = activeExplorationTasks.get(task.id);
@@ -167,15 +190,50 @@ async function cancelMinecraftTask(task, window) {
   return taskState.cancel(task.id);
 }
 
-const minecraftTools = new ToolRegistry();
+const minecraftTools = new ToolRegistry({
+  dispatch: (tool, args, context) => {
+    const run = () => tool.handler(args, context);
+    if (tool.readOnly || ["minecraft_tasks", "minecraft_build_stop"].includes(tool.name) || !context.window) return run();
+    return collectionGoals.runWrite(context.window, async () => {
+      if (tool.name === "minecraft_explore_for_ore") {
+        const state = await getState(context.window);
+        if (state.connected !== true) throw new Error("请先进入 Minecraft 世界");
+        collectionGoals.assertIdle(state);
+        await context.beforeOreAction?.(state);
+      }
+      return run();
+    }, context.collectionJob, { exclusive: ["minecraft_build_blueprint", "minecraft_explore_for_ore"].includes(tool.name) });
+  },
+});
+const collectionGoals = new CollectionGoals({ registry: minecraftTools, taskState, eventQueue, stateReader: getState });
 const activeExplorationTasks = new Map();
+const chatMiningJobs = new Map();
 const activeTreeTasks = new Map();
 const activeBlueprintTasks = new Map();
-registerAtomicTools(minecraftTools, { taskState });
+const getAllowThroughWallMining = () => autoReply.config.allowThroughWallMining === true;
+const startConfiguredMining = (window, plan) => startMining(window, plan, { allowThroughWallMining: getAllowThroughWallMining() });
+const scanApi = {
+  getEnvironment,
+  getInventory,
+  inspectBlocks,
+  quoteOreStands,
+  moveTo,
+  breakBlock,
+  scanBlocks: (window, args, options) => scanBlocks(window, args, { ...options, range: autoReply.config.scanRange }),
+};
+const blueprintOptions = {
+  taskState, activeTasks: activeBlueprintTasks, eventQueue,
+  woodApi: { ...scanApi, craftItem, getCraftingRecipes },
+  report: sendChat,
+};
+registerAtomicTools(minecraftTools, {
+  taskState, scan: scanApi.scanBlocks,
+  mine: (window, args, options) => breakBlock(window, args, { ...options, allowThroughWallMining: getAllowThroughWallMining() }),
+});
 registerCraftingTools(minecraftTools, { taskState });
-registerExplorationTools(minecraftTools, { taskState, activeTasks: activeExplorationTasks, eventQueue });
-registerTreeTools(minecraftTools, { taskState, activeTasks: activeTreeTasks, eventQueue });
-registerBlueprintTools(minecraftTools, { taskState, activeTasks: activeBlueprintTasks, eventQueue });
+registerExplorationTools(minecraftTools, { api: scanApi, getAllowThroughWallMining, taskState, activeTasks: activeExplorationTasks, eventQueue });
+registerTreeTools(minecraftTools, { api: scanApi, taskState, activeTasks: activeTreeTasks, eventQueue });
+registerBlueprintTools(minecraftTools, blueprintOptions);
 minecraftTools
   .register({
     name: "minecraft_observe",
@@ -306,9 +364,8 @@ minecraftTools
       if (action === "status") return taskState.get(args.taskId) || { ok: false, executionError: "任务不存在" };
       const current = taskState.get(args.taskId);
       if (!current) throw new Error("任务不存在");
-      if (current.windowId && String(current.windowId) !== String(context.window.id)) throw new Error("任务属于另一 Minecraft 窗口，拒绝跨窗口续跑");
       if (action === "cancel") return cancelMinecraftTask(current, context.window);
-      return taskState.resume(args.taskId, (task) => resumeMinecraftTask(task, context.window));
+      return resumeTask(current, context.window);
     },
   })
   .register({
@@ -321,39 +378,114 @@ minecraftTools
       const command = teleportCommandFromChat(context.chatText, context.triggerName);
       if (!command || command.action !== "request") throw new Error("当前消息不是向聊天发送者发起传送请求");
       validateTeleportPlan(command);
-      return executeTeleportCommand(context.window, command);
+      return executeTeleportCommand(context.window, command, { commandWhitelist: autoReply.config.commandWhitelist });
     },
   });
 
 const toolExecutor = new ToolExecutor({ registry: minecraftTools });
 
+async function miningChat(window, request) {
+  const existing = chatMiningJobs.get(window.id);
+  if (request.action === "stop") {
+    if (existing) {
+      existing.controller.abort("寻矿任务已取消");
+      return { reply: "正在停止自动寻矿。" };
+    }
+    const task = taskState.list({ windowId: window.id, kind: "ore_exploration" }).find((entry) => activeExplorationTasks.has(entry.id));
+    if (task) {
+      await cancelMinecraftTask(task, window);
+      return { reply: "正在停止自动寻矿。" };
+    }
+    await collectionGoals.runWrite(window, async () => {
+      await stopMining(window);
+      await taskState.cancelActive({ windowId: window.id, kind: "mining" });
+    });
+    return { reply: "附近挖矿已停止。" };
+  }
+  if (existing) throw new Error("已有自动寻矿任务正在运行");
+  if (request.action === "nearby") {
+    const result = await collectionGoals.runWrite(window, async () => {
+      const plan = validateMiningPlan({ strategy: "nearby", returnWhenFull: true });
+      return registerTask("mining", window, plan, await startMiningAndVerify(window, plan));
+    });
+    if (result.executionError) throw new Error(result.executionError);
+    return { taskId: result.taskId, reply: "已启动附近挖矿，只处理身边的矿石。" };
+  }
+
+  const scope = scopedWorld(await getState(window));
+  if (!scope) throw new Error("无法确认当前存档或服务器，请检查 Mod 和游戏连接");
+  const matches = (state) => {
+    const current = scopedWorld(state);
+    return current?.session === scope.session && current.world === scope.world;
+  };
+  const controller = new AbortController();
+  const job = { controller };
+  chatMiningJobs.set(window.id, job);
+  let acknowledge;
+  const ready = new Promise((resolve) => { acknowledge = resolve; });
+  let releaseReport;
+  const acknowledged = new Promise((resolve) => { releaseReport = resolve; });
+  let accepted = false;
+  void minecraftTools.invoke("minecraft_explore_for_ore", request.plan, {
+    window, signal: controller.signal,
+    beforeOreAction: async (state) => {
+      if (!matches(state ?? await getState(window))) throw new Error("寻矿期间账号、存档或维度已切换");
+    },
+    onOreTaskCreated: (task) => { accepted = true; acknowledge({ taskId: task.id }); },
+  }).then(async (result) => {
+    if (!accepted) { acknowledge({ error: result.executionError || "未能创建寻矿任务" }); return; }
+    await acknowledged;
+    if (!autoReply.config.enabled || (await autoReply.selectTargetWindow()).id !== window.id || !matches(await getState(window))) return;
+    const count = result.collected ?? result.progress?.collected ?? 0;
+    const reason = String(result.executionError || "未达到目标").replace(/\s+/gu, " ").slice(0, 100);
+    await sendChat(window, result.ok ? `寻矿完成，背包已核验增加 ${count} 个目标矿物。`
+      : result.cancelled ? `寻矿已取消，已核验收集 ${count} 个目标矿物。`
+        : `寻矿未完成，已核验收集 ${count} 个目标矿物。原因：${reason}`);
+  }).catch((error) => {
+    acknowledge({ error: error.message });
+    autoReply.status.lastError = error.message;
+  }).finally(() => chatMiningJobs.delete(window.id));
+  const started = await ready;
+  if (started.error) throw new Error(started.error);
+  return { ...started, acknowledge: releaseReport, reply: "已开始自动寻矿，结束后会汇报背包核验结果。" };
+}
+
 const autoReply = new AutoReplyService({
-  getLogPath: () => process.env.MC_LOG_PATH ?? DEFAULT_LOG_PATH,
+  traces: conversationTraces,
+  getLogPath: (window) => window?.logPath || process.env.MC_LOG_PATH || DEFAULT_LOG_PATH,
+  companionMemory: new CompanionMemory(path.join(path.dirname(path.resolve(CONFIG_PATH)), "companion-memory")),
   knowledgeBase,
   experienceStore,
   toolRegistry: minecraftTools,
   eventQueue,
   eventSource,
   taskState,
+  collectionGoals,
+  miningChat,
   toolExecutor,
   skillExecutor: async (skill, window, chatText) => {
     if (skill === "minecraft_observe") return getObservation(window);
     if (skill === "minecraft_inventory") return getInventory(window);
     if (skill === "minecraft_environment") return getEnvironment(window);
-    if (skill === "minecraft_mining") return startMiningAndVerify(window, miningPlanFromChat(chatText));
+    if (skill === "minecraft_mining") return collectionGoals.runWrite(window, () => startMiningAndVerify(window, miningPlanFromChat(chatText)));
     if (skill === "minecraft_follow") {
       const command = followCommandFromChat(chatText);
       if (!command) throw new Error("未识别到明确的跟随指令");
-      return executeFollowCommand(window, command);
+      return collectionGoals.runWrite(window, () => executeFollowCommand(window, command));
     }
     if (skill === "minecraft_teleport") {
       const command = teleportCommandFromChat(chatText, autoReply.config.triggerName);
       if (!command) throw new Error("未识别到明确的传送指令");
-      return executeTeleportCommand(window, command);
+      return collectionGoals.runWrite(window, () => executeTeleportCommand(window, command, { commandWhitelist: autoReply.config.commandWhitelist }));
     }
     throw new Error(`未知技能：${skill}`);
   },
 });
+
+// Start reading configuration before accepting HTTP requests; profile mutations
+// queue behind this read instead of overwriting a slow startup with defaults.
+void autoReply.loadConfiguration().catch((error) => { autoReply.status.lastError = error.message; });
+registerCommandTool(minecraftTools, { getWhitelist: () => autoReply.config.commandWhitelist });
 
 function json(res, status, value) {
   const body = JSON.stringify(value);
@@ -372,8 +504,9 @@ function validateLimit(value) {
 
 async function readChat(logPath, count) {
   const bytes = await readFile(logPath);
-  const text = decoder.decode(bytes);
-  return text.split(/\r?\n/)
+  const { lines, tail } = splitLogLines(bytes);
+  if (tail.length) lines.push(tail);
+  return lines.map(decodeLogLine)
     .filter((line) => line.includes("[CHAT]"))
     .slice(-count)
     .map((line) => {
@@ -418,6 +551,36 @@ async function selectMinecraftWindow(value) {
 }
 
 async function api(req, res, url) {
+  await autoReply.loadConfiguration();
+  if (url.pathname === "/api/parameters") {
+    if (req.method === "PUT") {
+      try {
+        const body = await readBody(req);
+        if (body?.range === undefined || typeof body?.allowThroughWallMining !== "boolean") throw new Error("请提供扫描范围和穿墙挖掘开关");
+        await autoReply.update({ scanRange: body.range, allowThroughWallMining: body.allowThroughWallMining });
+      } catch (error) {
+        return json(res, 400, { ok: false, error: error.message });
+      }
+    } else if (req.method !== "GET") {
+      return json(res, 405, { ok: false, error: "参数接口仅支持 GET 和 PUT" });
+    }
+    return json(res, 200, {
+      ok: true, range: autoReply.config.scanRange, limits: DEFAULT_SCAN_RANGE, allowThroughWallMining: getAllowThroughWallMining(),
+    });
+  }
+  if (url.pathname === "/api/parameters/scan-range") {
+    if (req.method === "PUT") {
+      try {
+        const scanRange = (await readBody(req)) ?? null;
+        await autoReply.update({ scanRange });
+      } catch (error) {
+        return json(res, 400, { ok: false, error: error.message });
+      }
+    } else if (req.method !== "GET") {
+      return json(res, 405, { ok: false, error: "扫描范围接口仅支持 GET 和 PUT" });
+    }
+    return json(res, 200, { ok: true, range: autoReply.config.scanRange, limits: DEFAULT_SCAN_RANGE });
+  }
   if (req.method === "GET" && url.pathname === "/api/windows") {
     try {
       return json(res, 200, { ok: true, windows: (await discoverWindows()).map(publicWindow) });
@@ -507,7 +670,7 @@ async function api(req, res, url) {
         method: "POST",
         endpoint: "/api/tasks",
         readOnly: false,
-      }, ...["minecraft_recipes", "minecraft_craft"].map((name) => ({
+      }, ...["minecraft_recipes", "minecraft_craft", "minecraft_command", "minecraft_pillar"].map((name) => ({
         name, description: minecraftTools.get(name).description,
         method: "POST", endpoint: `/api/skills/${name}`, readOnly: minecraftTools.get(name).readOnly,
       }))],
@@ -567,6 +730,26 @@ async function api(req, res, url) {
     return json(res, 200, { ok: true, ...(await autoReply.getPublicState()) });
   }
 
+  if (url.pathname === "/api/automation/model-profiles") {
+    if (req.method === "GET") {
+      const state = await autoReply.getPublicState();
+      return json(res, 200, { ok: true, profiles: state.config.modelProfiles, activeProfileId: state.config.activeModelProfileId, modelIdentity: state.modelIdentity, maxProfiles: MAX_MODEL_PROFILES });
+    }
+    if (req.method !== "POST") return json(res, 405, { ok: false, error: "模型预设列表只支持 GET 或 POST" });
+    try { return json(res, 200, { ok: true, ...(await autoReply.saveModelProfile(await readBody(req))) }); }
+    catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+  }
+
+  const modelProfile = url.pathname.match(/^\/api\/automation\/model-profiles\/([^/]+)(\/activate)?$/u);
+  if (modelProfile) {
+    try {
+      if (modelProfile[2] && req.method === "POST") return json(res, 200, { ok: true, ...(await autoReply.activateModelProfile(modelProfile[1])) });
+      if (!modelProfile[2] && req.method === "PUT") return json(res, 200, { ok: true, ...(await autoReply.saveModelProfile(await readBody(req), modelProfile[1])) });
+      if (!modelProfile[2] && req.method === "DELETE") return json(res, 200, { ok: true, ...(await autoReply.deleteModelProfile(modelProfile[1])) });
+      return json(res, 405, { ok: false, error: "模型预设不支持该操作方式" });
+    } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+  }
+
   if (req.method === "POST" && url.pathname === "/api/automation/check") {
     try {
       const body = await readBody(req);
@@ -576,12 +759,45 @@ async function api(req, res, url) {
     }
   }
 
+  if (url.pathname === "/api/conversations/stream") {
+    if (req.method !== "GET") return json(res, 405, { ok: false, error: "追踪事件流只支持 GET" });
+    if (traceStreams.size >= 32) return json(res, 503, { ok: false, error: "追踪连接过多，请稍后重试" });
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+    traceStreams.add(res);
+    const send = (data) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.writableLength > 64 * 1024) { res.destroy(); return; }
+      res.write(`id: ${data.revision}\nevent: trace\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const unsubscribe = conversationTraces.subscribe(send);
+    send({ revision: conversationTraces.revision });
+    const heartbeat = setInterval(() => { if (!res.destroyed) res.write(": heartbeat\n\n"); }, 20_000);
+    heartbeat.unref();
+    res.once("close", () => { clearInterval(heartbeat); unsubscribe(); traceStreams.delete(res); });
+    return;
+  }
+
+  if (url.pathname === "/api/conversations" || url.pathname.startsWith("/api/conversations/")) {
+    if (req.method !== "GET") return json(res, 405, { ok: false, error: "对话追踪只支持读取" });
+    try {
+      if (url.pathname === "/api/conversations") {
+        const rawLimit = url.searchParams.get("limit") ?? String(MAX_CONVERSATION_TRACES);
+        if (!/^\d{1,3}$/u.test(rawLimit)) throw new Error("limit 必须为整数");
+        const traces = conversationTraces.list({ limit: Number(rawLimit), status: url.searchParams.get("status") || undefined, windowId: url.searchParams.get("windowId") ?? undefined });
+        return json(res, 200, { ok: true, traces, totalTokens: conversationTraces.totalTokens, revision: conversationTraces.revision, retention: { maxTraces: conversationTraces.maxTraces, maxEvents: conversationTraces.maxEvents, maxEventBytes: conversationTraces.maxEventBytes, maxTraceBytes: conversationTraces.maxTraceBytes }, persistenceError: conversationTraces.persistenceError });
+      }
+      const trace = conversationTraces.get(url.pathname.slice("/api/conversations/".length));
+      return trace ? json(res, 200, { ok: true, trace }) : json(res, 404, { ok: false, error: "追踪不存在或已超出保留范围" });
+    } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+  }
+
   if (req.method === "GET" && url.pathname === "/api/events") {
     return json(res, 200, { ok: true, events: eventQueue.recent(validateLimit(url.searchParams.get("limit"))), pending: eventQueue.peek(), queue: eventQueue.state() });
   }
 
   if (url.pathname === "/api/tasks") {
     try {
+      await taskStartup;
       if (req.method === "GET") return json(res, 200, { ok: true, ...taskState.state() });
       if (req.method !== "POST") return json(res, 405, { ok: false, error: "任务接口只支持 GET 或 POST" });
       const body = await readBody(req);
@@ -599,7 +815,7 @@ async function api(req, res, url) {
         const task = taskState.get(body.taskId);
         if (!task) throw new Error("任务不存在");
         const selected = await selectMinecraftWindow(body.windowId || task.windowId);
-        return json(res, 200, { ok: true, ...(await taskState.resume(body.taskId, (item) => resumeMinecraftTask(item, selected))) });
+        return json(res, 200, { ok: true, ...(await resumeTask(task, selected)) });
       }
       throw new Error("不支持的任务操作");
     } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
@@ -607,7 +823,8 @@ async function api(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/voice/status") {
     try {
-      const selected = await selectMinecraftWindow(url.searchParams.get("windowId") || autoReply.config.windowId || undefined);
+      const windowId = url.searchParams.get("windowId");
+      const selected = windowId ? await selectMinecraftWindow(windowId) : await autoReply.selectTargetWindow();
       return json(res, 200, { ok: true, windowId: selected.id, voice: await getVoiceStatus(selected) });
     } catch (error) {
       return json(res, 400, { ok: false, error: error.message });
@@ -617,7 +834,13 @@ async function api(req, res, url) {
   if (req.method === "PUT" && url.pathname === "/api/automation/config") {
     try {
       const body = await readBody(req);
-      return json(res, 200, { ok: true, ...(await autoReply.update(body)) });
+      let accountId;
+      if (body?.windowId != null && body.windowId !== "") {
+        const window = await selectMinecraftWindow(body.windowId);
+        body.windowId = window.id;
+        accountId = window.accountId;
+      }
+      return json(res, 200, { ok: true, ...(await autoReply.update(body, { accountId })) });
     } catch (error) {
       return json(res, 400, { ok: false, error: error.message });
     }
@@ -662,8 +885,15 @@ async function api(req, res, url) {
     }
     if (url.pathname === "/api/experiences" && req.method === "DELETE") {
       try {
-        const entry = await experienceStore.remove(url.searchParams.get("id"));
-        return json(res, 200, { ok: true, entry, entries: experienceStore.list(), ...experienceStore.stats(), maxEntries: MAX_EXPERIENCES });
+        const queryId = url.searchParams.get("id");
+        let removed;
+        if (queryId) {
+          removed = [await experienceStore.remove(queryId)];
+        } else {
+          const body = await readBody(req);
+          removed = await experienceStore.removeMany(body?.ids);
+        }
+        return json(res, 200, { ok: true, entry: removed[0], entries: experienceStore.list(), removed, ...experienceStore.stats(), maxEntries: MAX_EXPERIENCES });
       } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
     }
     if (url.pathname === "/api/experiences/feedback" && req.method === "POST") {
@@ -753,9 +983,9 @@ async function api(req, res, url) {
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("跟随参数格式无效");
       const plan = req.method === "POST" && !stopping && !safety ? validateFollowPlan(body) : null;
       const selected = await selectMinecraftWindow(body.windowId ?? url.searchParams.get("windowId"));
-      const result = safety ? await setFollowSafety(selected, body.ignoreSafety)
-        : stopping ? await executeFollowCommand(selected, { action: "stop" })
-          : req.method === "GET" ? await getFollowStatus(selected) : await executeFollowCommand(selected, { ...plan, action: "start" });
+      const result = req.method === "GET" ? await getFollowStatus(selected)
+        : await collectionGoals.runWrite(selected, () => safety ? setFollowSafety(selected, body.ignoreSafety)
+          : executeFollowCommand(selected, stopping ? { action: "stop" } : { ...plan, action: "start" }));
       if (stopping) {
         autoReply.stopFollowMonitor(selected.id);
         await taskState.cancelActive({ windowId: selected.id, kind: "follow" });
@@ -772,7 +1002,7 @@ async function api(req, res, url) {
       const body = await readBody(req);
       const selected = await selectMinecraftWindow(body.windowId);
       const plan = validateTeleportPlan(body);
-      const result = await executeTeleportCommand(selected, { action: "request", ...plan });
+      const result = await collectionGoals.runWrite(selected, () => executeTeleportCommand(selected, { action: "request", ...plan }, { commandWhitelist: autoReply.config.commandWhitelist }));
       return json(res, 200, { ok: true, skill: "minecraft_teleport", action: "request", windowId: selected.id, result });
     } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
   }
@@ -783,7 +1013,7 @@ async function api(req, res, url) {
       const selected = await selectMinecraftWindow(body.windowId ?? url.searchParams.get("windowId"));
       if (url.pathname.endsWith("/stop")) {
         if (req.method !== "POST") return json(res, 405, { ok: false, error: "停止挖矿只支持 POST" });
-        const result = await stopMining(selected);
+        const result = await collectionGoals.runWrite(selected, () => stopMining(selected));
         await taskState.cancelActive({ windowId: selected.id, kind: "mining" });
         return json(res, 200, { ok: true, skill: "minecraft_mining", action: "stop", windowId: selected.id, result });
       }
@@ -793,7 +1023,7 @@ async function api(req, res, url) {
       }
       if (req.method !== "POST") return json(res, 405, { ok: false, error: "挖矿技能只支持 GET 或 POST" });
       const plan = validateMiningPlan(body);
-      const result = await registerTask("mining", selected, plan, await startMining(selected, plan));
+      const result = await collectionGoals.runWrite(selected, async () => registerTask("mining", selected, plan, await startConfiguredMining(selected, plan)));
       return json(res, 200, { ok: true, skill: "minecraft_mining", action: "start", windowId: selected.id, plan, result });
     } catch (error) {
       return json(res, 400, { ok: false, error: error.message });
@@ -810,7 +1040,7 @@ async function api(req, res, url) {
     }
   }
 
-  const atomicSkill = url.pathname.match(/^\/api\/skills\/(minecraft_(?:scan_blocks|move_to|break_block|place_block|recipes|craft|explore_for_ore|chop_tree|build_blueprint|build_status|build_stop))$/u);
+  const atomicSkill = url.pathname.match(/^\/api\/skills\/(minecraft_(?:command|scan_blocks|move_to|break_block|place_block|pillar|recipes|craft|explore_for_ore|chop_tree|build_blueprint|build_status|build_stop))$/u);
   if (atomicSkill) {
     if (req.method !== "POST") return json(res, 405, { ok: false, error: "Minecraft 工具接口只支持 POST" });
     const controller = new AbortController();
@@ -858,7 +1088,11 @@ const mime = {
 };
 
 async function serveStatic(req, res, url) {
-  const requestPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return json(res, 405, { ok: false, error: "页面只支持 GET 或 HEAD" });
+  }
+  // Only known page routes receive the shell; missing assets and APIs stay 404.
+  const requestPath = findRoute(url.pathname) ? "/index.html" : decodeURIComponent(url.pathname);
   const filePath = path.resolve(PUBLIC_DIR, `.${requestPath}`);
   if (filePath !== PUBLIC_DIR && !filePath.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
     return json(res, 403, { ok: false, error: "禁止访问" });
@@ -871,7 +1105,7 @@ async function serveStatic(req, res, url) {
       "Content-Type": mime[path.extname(filePath).toLowerCase()] ?? "application/octet-stream",
       "Content-Length": body.length,
     });
-    res.end(body);
+    res.end(req.method === "HEAD" ? undefined : body);
   } catch {
     json(res, 404, { ok: false, error: "页面不存在" });
   }
@@ -887,10 +1121,11 @@ const server = createServer(async (req, res) => {
   }
 });
 
-Promise.all([knowledgeBase.load(), experienceStore.load(), taskState.load()]).catch((error) => {
+const taskStartup = taskState.load().then(() => collectionGoals.recover());
+Promise.all([knowledgeBase.load(), experienceStore.load(), taskStartup, conversationTraces.load()]).catch((error) => {
   autoReply.status.lastError = error.message;
   console.error(`Minecraft AI persistent store startup failed: ${error.message}`);
-}).then(() => autoReply.start()).catch((error) => {
+}).then(() => taskStartup).then(() => autoReply.start()).catch((error) => {
   autoReply.status.lastError = error.message;
   console.error(`Minecraft AI auto-reply startup failed: ${error.message}`);
 });

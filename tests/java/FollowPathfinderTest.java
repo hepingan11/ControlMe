@@ -52,6 +52,19 @@ public final class FollowPathfinderTest {
     }
 
     public static void main(String[] args) {
+        scenario("batch quotes price detours and drops", () -> {
+            var grid = new Grid((x, z) -> x >= 4 ? -2 : 0);
+            grid.dangerous.add("1:0");
+            var start = new FollowPathfinder.Point(0, 0, 0);
+            var near = new FollowPathfinder.Point(2, 0, 0);
+            var drop = new FollowPathfinder.Point(4, -2, 0);
+            var water = new FollowPathfinder.Point(1, 0, 0);
+            var quotes = FollowPathfinder.quote(grid, start, Set.of(near, drop, water), System.nanoTime() + 2_000_000_000L);
+            check(quotes.ticks().get(near) > 10, "detour cost did not increase");
+            check(quotes.ticks().get(drop) >= 29, "landing cost was omitted");
+            check(!quotes.ticks().containsKey(water), "dangerous cell quoted");
+            check(FollowPathfinder.quote(grid, start, Set.of(near), System.nanoTime()).budgetExhausted(), "timeout was not reported");
+        });
         scenario("flat floor", () -> check(route(new Grid((x, z) -> 0), 6.5, 0, 0.5).reachesTarget(), "flat route missing"));
         scenario("diagonal floor uses diagonal steps", () -> {
             var path = route(new Grid((x, z) -> 0), 6.5, 0, 6.5);

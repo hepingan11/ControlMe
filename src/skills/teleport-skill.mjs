@@ -1,5 +1,6 @@
 ﻿import { parseMinecraftChat } from "./follow-skill.mjs";
-import { sendChat } from "../minecraft/minecraft-mod-api.mjs";
+import { executeAllowedCommand } from "./minecraft-command-tool.mjs";
+import { DEFAULT_COMMAND_WHITELIST } from "../minecraft/minecraft-command-policy.mjs";
 
 const PLAYER_ID_PATTERN = /^[\p{L}\p{N}_.-]{1,64}$/u;
 
@@ -33,11 +34,11 @@ export function teleportCommandFromChat(chatText, triggerName = "MinecraftAI") {
   return { action: "request", targetName: speaker };
 }
 
-export async function executeTeleportCommand(window, command) {
+export async function executeTeleportCommand(window, command, { commandWhitelist = DEFAULT_COMMAND_WHITELIST } = {}) {
   if (command?.unresolvedSender) throw new Error("无法从聊天日志确认“我”是哪位玩家，请在游戏聊天中发送传送请求");
   const plan = validateTeleportPlan(command);
   const commandText = `/tpa ${plan.targetName}`;
-  const result = await sendChat(window, commandText);
+  const result = await executeAllowedCommand(window, commandText, commandWhitelist);
   return { ok: true, action: "request", targetName: plan.targetName, command: commandText, result };
 }
 

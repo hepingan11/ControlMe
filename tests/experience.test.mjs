@@ -36,6 +36,16 @@ test("启用经验必须有规则，拒绝反馈会停用经验", async () => {
   assert.equal(db.search("问题").length, 0);
 });
 
+test("批量删除经验会一次性持久化并拒绝不存在的 ID", async () => {
+  const db = await store();
+  const first = await db.recordConversation({ userMessage: "问题一", assistantReply: "回答一" });
+  const second = await db.recordConversation({ userMessage: "问题二", assistantReply: "回答二" });
+  const removed = await db.removeMany([first.id, second.id]);
+  assert.deepEqual(removed.map((entry) => entry.id), [first.id, second.id]);
+  assert.equal(db.stats().total, 0);
+  await assert.rejects(() => db.removeMany([first.id]), /经验不存在/u);
+});
+
 test("反馈命令只识别明确表达", () => {
   assert.deepEqual(parseExperienceFeedback("@MinecraftAI 记住这条：先观察", "MinecraftAI"), { feedback: "positive", lesson: "先观察" });
   assert.deepEqual(parseExperienceFeedback("@MinecraftAI 回答错了", "MinecraftAI"), { feedback: "negative", lesson: "" });

@@ -270,6 +270,16 @@ node minecraft-chat-bridge.mjs follow-stop --window-id <窗口ID>
 
 替换 `minecraft-ai-mod/build/libs/minecraft-ai-0.2.0.jar` 后需要完全退出并重启 Minecraft，同时重启 Node 控制台，才能加载新增接口和聊天技能。
 
+## 技能：minecraft_command
+
+通过 `minecraft_command` 提交一条 Minecraft 游戏指令：`{"command":"/tpa SomePlayer"}`。命令流模式为 `{"commands":[{"op":"send_command","args":{"command":"/tpa SomePlayer"}}],"reply":""}`。
+
+后台设置 `commandWhitelist` 决定允许的完整指令名，默认 `["/tpa"]`；列表清空后禁用。执行时由后端读取最新白名单，模型传入自己的白名单不能授权。只匹配第一个空格前的完整指令名，参数自由填写，不对参数中的子指令另做限制。`/tpa` 不授权 `/tpall`、`/tpaevil` 或 `/minecraft:tpa`；命名空间需要单独加入白名单。指令名规范为小写，后续参数按原文发送，整条指令必须为单行、最多 256 字符，不允许换行或控制字符。
+
+只为用户请求的动作调用该工具。普通文字回复不能以 `/` 开头来代替工具调用。成功结果的 `submitted: true` 只确认客户端提交，不证明服务器接受或游戏效果完成；检查游戏反馈后再报告效果。超时或已提交的指令不能自动重放。
+
+调试接口为 `POST /api/skills/minecraft_command`，请求体 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`。窗口认证、指令格式及白名单校验均在后端；需要带 `/command` 指令桥的新 Mod 并完全重启 Minecraft。
+
 ## 技能：minecraft_teleport
 
 传送技能只接受明确的“传送到我这里”请求，并从聊天格式的发话者字段取得目标玩家 ID。支持：
@@ -278,7 +288,7 @@ node minecraft-chat-bridge.mjs follow-stop --window-id <窗口ID>
 - `@MinecraftAI tp 到我这里`
 - `@MinecraftAI 传送过来`
 
-后端会校验玩家 ID，只发送固定格式的 `/tpa 玩家ID`，不会使用消息正文提供的任意目标，也不会执行疑问句、取消句或模型生成的任意命令。无法识别发话者时返回错误，不会猜测目标。
+后端会校验玩家 ID，只发送固定格式的 `/tpa 玩家ID`，并重新检查当前后台白名单是否允许 `/tpa`。专用传送工具不会使用消息正文提供的任意目标，也不会执行疑问句、取消句或模型生成的任意命令。无法识别发话者时返回错误，不会猜测目标。其他已授权指令及自由参数使用 `minecraft_command`。
 
 手动接口：
 
@@ -354,7 +364,7 @@ node minecraft-chat-bridge.mjs tp --window-id <窗口ID> --player=Alex
 
 ## Skill: minecraft_chop_tree
 
-`minecraft_chop_tree` scans loaded tree logs within a 64-block horizontal radius and a 32-block vertical radius. It selects a reachable cluster, moves with the normal navigation API, breaks each visible log through the backend-compatible-tool selector, and walks to nearby matching item entities before checking the inventory. `quantity` is the requested additional count of log items (1-256); `maxMinutes` is limited to 15 and `maxBlocks` counts log blocks broken. The task never breaks an unverified hidden block and reports structured failures for missing trees, blocked navigation, full inventory, safety stops, and timeouts.
+`minecraft_chop_tree` scans loaded, rooted logs with a natural canopy within the configured range. It skips logs beside planks, groups matching trunks, prioritizes reachable clusters, and works from the top down. The Mod rechecks the canopy before breaking; drops are collected in batches and verified in the inventory. `quantity` is the requested additional count of log items (1-256); `maxMinutes` is limited to 15 and `maxBlocks` counts log blocks broken.
 
 ## 技能：minecraft_build_blueprint
 
@@ -384,3 +394,7 @@ node minecraft-chat-bridge.mjs tp --window-id <窗口ID> --player=Alex
 ## 技能：minecraft_build_stop
 
 通过任务 ID 停止蓝图施工。后端会中止正在等待的移动、破坏或放置操作，并保留已完成进度；后续可以通过 `minecraft_tasks` 的 `resume` 重新校验后继续。
+
+## 技能：minecraft_pillar
+
+垫高高用于处理单个高处目标。提供 `action: "place"` 和 `itemId`（可选 `face`），或提供 `action: "break"` 和 `expectedBlockId`，以及目标坐标和 `dimension`。仅当当前站位安全、目标超出交互距离且可通过至多四层临时方块够到时跳放；材料为背包里的泥土、圆石或深板岩圆石。操作完成或取消后尝试逐层回收，无法安全回收时返回 `remainingPillarBlocks`。普通放置、破坏和蓝图施工也会在符合条件时使用。

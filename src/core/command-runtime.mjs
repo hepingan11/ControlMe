@@ -20,6 +20,7 @@ export const COMMAND_TO_TOOL = Object.freeze({
   move_to: "minecraft_move_to",
   break_block: "minecraft_break_block",
   place_block: "minecraft_place_block",
+  pillar: "minecraft_pillar",
   recipes: "minecraft_recipes",
   craft: "minecraft_craft",
   mining: "minecraft_mining",
@@ -32,6 +33,7 @@ export const COMMAND_TO_TOOL = Object.freeze({
   players: "minecraft_players",
   follow: "minecraft_follow",
   teleport: "minecraft_teleport",
+  send_command: "minecraft_command",
   tasks: "minecraft_tasks",
 });
 
@@ -242,7 +244,7 @@ export class CommandRuntime {
 
   async run(commands, context = {}, hooks = {}) {
     const normalized = normalizeCommandList(commands, "commands", this.registry, this.maxCommands, 0);
-    const state = { variables: clone(context.variables || {}), records: [], last: null, steps: 0, cancelled: false, halted: false };
+    const state = { variables: clone(context.variables || {}), records: [], last: null, steps: 0, cancelled: false, halted: false, observer: hooks.recorded };
     if (Object.keys(state.variables).length > MAX_VARIABLES) throw new Error(`变量数量不能超过 ${MAX_VARIABLES}`);
     await this.executeList(normalized, context, hooks, state, 0);
     return state.records;
@@ -256,6 +258,7 @@ export class CommandRuntime {
     const record = { command, result, ...metadata };
     state.records.push(record);
     state.last = record;
+    try { Promise.resolve(state.observer?.(record)).catch(() => {}); } catch { /* Observers cannot change execution. */ }
     return record;
   }
 
@@ -274,7 +277,7 @@ export class CommandRuntime {
         this.addRecord(state, { id: command.id, op: command.op, name: command.name }, { ok: true, variable: command.name, value: clone(value) });
       } else if (command.op === "if") {
         const matched = evaluateCondition(command.condition, this.scope(state));
-        this.addRecord(state, { id: command.id, op: command.op }, { ok: true, branch: matched ? "then" : "else", matched });
+        this.addRecord(state, { id: command.id, op: command.op, condition: command.condition }, { ok: true, branch: matched ? "then" : "else", matched });
         await this.executeList(matched ? command.then : command.else, context, hooks, state, depth + 1);
       } else if (["repeat_until", "repeat_while"].includes(command.op)) {
         await this.executeLoop(command, context, hooks, state, depth + 1);
@@ -285,10 +288,15 @@ export class CommandRuntime {
   async executeLoop(command, context, hooks, state, depth) {
     let iterations = 0;
     let conditionMet = evaluateCondition(command.condition, this.scope(state));
+    const observed = () => {
+      try { Promise.resolve(hooks.observed?.({ commandId: command.id, op: command.op, condition: command.condition, iterations, maxIterations: command.maxIterations, conditionMet })).catch(() => {}); } catch { /* diagnostics only */ }
+    };
+    observed();
     while (!state.cancelled && iterations < command.maxIterations && (command.op === "repeat_until" ? !conditionMet : conditionMet)) {
       await this.executeList(command.steps, context, hooks, state, depth);
       iterations += 1;
       conditionMet = evaluateCondition(command.condition, this.scope(state));
+      observed();
     }
     const completed = command.op === "repeat_until" ? conditionMet : !conditionMet;
     this.addRecord(state, { id: command.id, op: command.op }, {

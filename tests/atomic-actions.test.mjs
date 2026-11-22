@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +20,7 @@ const target = { x: 10, y: 64, z: 10, dimension };
 const blockArgs = { ...target, expectedBlockId: "minecraft:iron_ore" };
 const operationId = "00000000-0000-4000-8000-000000000001";
 
-async function fakeMod(t, { hold = false, state = "completed" } = {}) {
+async function fakeMod(t, { hold = false, state = "completed", assisted = false } = {}) {
   const requests = [];
   let live = null, kind = null, mined = false, moved = false;
   const server = http.createServer(async (req, res) => {
@@ -36,13 +36,16 @@ async function fakeMod(t, { hold = false, state = "completed" } = {}) {
     else if (["/move/start", "/blocks/break", "/blocks/place"].includes(req.url)) {
       kind = req.url === "/move/start" ? "move" : "action";
       live = { id: operationId, state: "running", active: true, position: target };
+      if (assisted) Object.assign(live, { assisted, temporaryBlockId: "minecraft:dirt", remainingPillarBlocks: [target], state: "pillaring" });
       value = { ok: true, [kind]: live };
     } else if (req.url.endsWith("/stop")) {
       assert.equal(body.taskId, operationId);
-      live = { ...live, state: "cancelled", active: false };
+      live = { ...live, state: assisted ? "recovering_scaffold" : "cancelled", active: assisted };
       value = { ok: true, [kind]: live };
     } else if (req.url.endsWith("/status")) {
-      if (!hold) {
+      if (assisted && live.state === "recovering_scaffold") {
+        live = { ...live, state: "cancelled", active: false, remainingPillarBlocks: [] };
+      } else if (!hold) {
         live = { ...live, state, active: false, changed: kind === "action" && state === "completed", message: state === "completed" ? "done" : "no safe path" };
         if (kind === "move") moved = true;
         else mined = state === "completed";
@@ -98,6 +101,31 @@ test("cancellation stops the specific physical operation", async (t) => {
   assert.equal(requests[1].body.taskId, operationId);
 });
 
+test("pillaring validates the intended action before contacting the Mod", async (t) => {
+  const { window, requests } = await fakeMod(t);
+  const registry = registerAtomicTools(new ToolRegistry());
+  for (const args of [
+    { ...target, action: "break" },
+    { ...target, action: "place" },
+    { ...target, action: "move" },
+    { ...blockArgs, action: "break", itemId: "minecraft:dirt" },
+  ]) assert.equal((await registry.invoke("minecraft_pillar", args, { window })).ok, false);
+  assert.equal(requests.length, 0);
+  const placed = await registry.invoke("minecraft_pillar", { ...target, action: "place", itemId: "minecraft:dirt" }, { window });
+  assert.equal(placed.action.state, "completed");
+  assert.deepEqual(requests[0], { path: "/blocks/place", body: { ...target, face: "up", itemId: "minecraft:dirt" } });
+});
+
+test("cancelling an assisted operation waits for temporary blocks to be recovered", async (t) => {
+  const { window, requests } = await fakeMod(t, { hold: true, assisted: true });
+  const controller = new AbortController();
+  await assert.rejects(() => breakBlock(window, blockArgs, {
+    signal: controller.signal,
+    onStarted: () => controller.abort("cancel during pillaring"),
+  }), (error) => error.operationResult?.state === "cancelled" && error.operationResult.remainingPillarBlocks.length === 0);
+  assert.deepEqual(requests.map(({ path: route }) => route), ["/blocks/break", "/blocks/stop", "/blocks/status"]);
+});
+
 test("urgent events from another Minecraft window cannot cancel this window's tool", async (t) => {
   const { window } = await fakeMod(t);
   const registry = registerAtomicTools(new ToolRegistry());
@@ -131,6 +159,9 @@ test("atomic completion events do not interrupt the awaited tool that completed"
   source.publishObservation({ id: "one" }, { state: { move: { id: operationId, state: "completed", active: false } } });
   const event = queue.recent(100).find((e) => e.type === "minecraft.task" && e.data.kind === "move" && e.data.current.state === "completed");
   assert.equal(event.urgent, false);
+  source.publishObservation({ id: "one" }, { state: { move: { id: operationId, state: "safety_stop", active: false } } });
+  const safetyStop = queue.recent(100).find((event) => event.type === "minecraft.task" && event.data.kind === "move" && event.data.current.state === "safety_stop");
+  assert.equal(safetyStop.urgent, true);
 });
 
 test("concurrent task updates persist safely and correlate observations by operation ID", async (t) => {
@@ -186,7 +217,7 @@ test("ReAct example: inventory -> scan -> move -> rescan -> break -> inventory -
 });
 
 test("production dashboard exposes atomic tools and enforces window selection and parameters", async (t) => {
-  const { window } = await fakeMod(t);
+  const { window, requests } = await fakeMod(t);
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-atomic-dashboard-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(path.join(dir, "one.json"), JSON.stringify(window), "utf8");
@@ -203,9 +234,9 @@ test("production dashboard exposes atomic tools and enforces window selection an
   });
   t.after(async () => { if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; } });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
-  const api = async (route, body) => {
+  const api = async (route, body, method = "POST") => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, body === undefined ? {} : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     return { status: response.status, data: await response.json() };
   };
@@ -217,4 +248,37 @@ test("production dashboard exposes atomic tools and enforces window selection an
   const result = await api("/api/skills/minecraft_scan_blocks", { windowId: window.id, blocks: ["minecraft:iron_ore"] });
   assert.equal(result.status, 200);
   assert.equal(result.data.blocks[0].blockId, "minecraft:iron_ore");
+  const rangeRoute = "/api/parameters/scan-range";
+  assert.deepEqual((await api(rangeRoute)).data.range, { radius: 64, verticalRadius: 32 });
+  assert.equal((await api(rangeRoute, { radius: 65, verticalRadius: 32 }, "PUT")).status, 400);
+  assert.equal((await api(rangeRoute, { radius: 4, verticalRadius: 2.5 }, "PUT")).status, 400);
+  const range = { radius: 4, verticalRadius: 2 };
+  assert.deepEqual((await api(rangeRoute, range, "PUT")).data.range, range);
+  const persisted = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8"));
+  assert.deepEqual(persisted.scanRange, range);
+  for (const args of [{ radius: 64, verticalRadius: 32 }, {}]) {
+    const capped = await api("/api/skills/minecraft_scan_blocks", { windowId: window.id, ...args });
+    assert.equal(capped.status, 200);
+    const { body } = requests.filter((request) => request.path === "/blocks/scan").at(-1);
+    assert.equal(body.radius, 4);
+    assert.equal(body.verticalRadius, 2);
+  }
+  await api("/api/skills/minecraft_scan_blocks", { windowId: window.id, radius: 2, verticalRadius: 1 });
+  assert.equal(requests.filter((request) => request.path === "/blocks/scan").at(-1).body.verticalRadius, 1);
+  const parameters = "/api/parameters";
+  const breakRoute = "/api/skills/minecraft_break_block";
+  const breakArgs = { windowId: window.id, ...blockArgs };
+  const lastBreak = () => requests.filter((request) => request.path === "/blocks/break").at(-1)?.body;
+  assert.equal((await api(parameters)).data.allowThroughWallMining, false);
+  assert.equal((await api(parameters, { range, allowThroughWallMining: "true" }, "PUT")).status, 400);
+  assert.equal((await api(breakRoute, { ...breakArgs, allowThroughWallMining: true })).status, 400);
+  assert.equal(lastBreak(), undefined);
+  assert.equal((await api(breakRoute, breakArgs)).status, 200);
+  assert.equal(lastBreak().allowThroughWallMining, undefined);
+  assert.equal((await api(parameters, { range, allowThroughWallMining: true }, "PUT")).data.allowThroughWallMining, true);
+  assert.equal((await api(breakRoute, breakArgs)).status, 200);
+  assert.equal(lastBreak().allowThroughWallMining, true);
+  assert.equal((await api(breakRoute, { ...breakArgs, naturalLeaf: true })).status, 200);
+  assert.equal(lastBreak().allowThroughWallMining, undefined);
+  assert.equal(JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")).allowThroughWallMining, true);
 });

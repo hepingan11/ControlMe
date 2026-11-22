@@ -7,6 +7,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.function.Consumer;
 
 /** Bounded ground navigation. Minecraft collision/hazard checks belong to Terrain. */
 public final class FollowPathfinder {
@@ -46,7 +49,56 @@ public final class FollowPathfinder {
     }
 
     public record Route(List<Point> steps, boolean reachesTarget, int visited) {}
+    public record Quotes(Map<Point, Double> ticks, boolean budgetExhausted) {}
     private record Entry(Point point, double cost, double score) {}
+    private static final int[][] DIRECTIONS = {
+        {1, 0}, {1, 1}, {0, 1}, {-1, 1},
+        {-1, 0}, {-1, -1}, {0, -1}, {1, -1},
+    };
+
+    static double stepTicks(Point from, Point to) {
+        double rise = to.y - from.y;
+        return 5 * Math.hypot(to.x - from.x, to.z - from.z)
+            + (rise > 0.6 ? 6 : 0) + (rise < -0.6 ? 3 + 3 * -rise : 0);
+    }
+
+    private static void neighbors(Terrain terrain, Point start, Point current, Consumer<Point> visit) {
+        for (int[] direction : DIRECTIONS) {
+            int x = current.x + direction[0], z = current.z + direction[1];
+            if (Math.abs(x - start.x) > SEARCH_RADIUS || Math.abs(z - start.z) > SEARCH_RADIUS) continue;
+            for (double height : terrain.standingHeights(x, z, current.y - terrain.maxDrop(), current.y + MAX_RISE)) {
+                if (!terrain.allowHeightChange(current.y, height)) continue;
+                Point next = new Point(x, height, z);
+                boolean diagonal = direction[0] != 0 && direction[1] != 0;
+                if (diagonal ? terrain.canTraverseDiagonal(current, next) : terrain.canTraverse(current, next)) visit.accept(next);
+            }
+        }
+    }
+
+    public static Quotes quote(Terrain terrain, Point start, Set<Point> targets, long deadlineNanos) {
+        PriorityQueue<Entry> open = new PriorityQueue<>(Comparator.comparingDouble(Entry::cost));
+        Map<Point, Double> costs = new HashMap<>();
+        Map<Point, Double> quotes = new HashMap<>();
+        Set<Point> remaining = new HashSet<>(targets);
+        costs.put(start, 0.0);
+        open.add(new Entry(start, 0, 0));
+        int visited = 0;
+        while (!remaining.isEmpty() && !open.isEmpty()) {
+            if (visited >= MAX_VISITED || System.nanoTime() - deadlineNanos >= 0) return new Quotes(Map.copyOf(quotes), true);
+            Entry entry = open.poll();
+            if (entry.cost > costs.getOrDefault(entry.point, Double.POSITIVE_INFINITY) + EPSILON) continue;
+            visited++;
+            if (remaining.remove(entry.point)) quotes.put(entry.point, entry.cost);
+            if (remaining.isEmpty()) break;
+            neighbors(terrain, start, entry.point, next -> {
+                double cost = entry.cost + stepTicks(entry.point, next);
+                if (cost + EPSILON >= costs.getOrDefault(next, Double.POSITIVE_INFINITY)) return;
+                costs.put(next, cost);
+                open.add(new Entry(next, cost, cost));
+            });
+        }
+        return new Quotes(Map.copyOf(quotes), false);
+    }
 
     public static boolean allowedHeightChange(double fromY, double toY) {
         double rise = toY - fromY;
@@ -73,10 +125,6 @@ public final class FollowPathfinder {
         double bestRemaining = initialRemaining;
         int visited = 0;
         boolean reached = false;
-        int[][] directions = {
-            {1, 0}, {1, 1}, {0, 1}, {-1, 1},
-            {-1, 0}, {-1, -1}, {0, -1}, {1, -1},
-        };
         while (!open.isEmpty() && visited < MAX_VISITED) {
             Entry entry = open.poll();
             if (entry.cost > costs.getOrDefault(entry.point, Double.POSITIVE_INFINITY) + EPSILON) continue;
@@ -87,23 +135,14 @@ public final class FollowPathfinder {
             if (withinFollowDistance(current.centerX(), current.y, current.centerZ(), targetX, targetY, targetZ, followDistance)) {
                 best = current; reached = true; break;
             }
-            for (int[] direction : directions) {
-                int x = current.x + direction[0];
-                int z = current.z + direction[1];
-                if (Math.abs(x - start.x) > SEARCH_RADIUS || Math.abs(z - start.z) > SEARCH_RADIUS) continue;
-                for (double height : terrain.standingHeights(x, z, current.y - terrain.maxDrop(), current.y + MAX_RISE)) {
-                    if (!terrain.allowHeightChange(current.y, height)) continue;
-                    Point next = new Point(x, height, z);
-                    double stepCost = direction[0] != 0 && direction[1] != 0 ? Math.sqrt(2.0) : 1.0;
-                    double cost = entry.cost + stepCost + Math.abs(height - current.y) * 0.2;
-                    if (cost + EPSILON >= costs.getOrDefault(next, Double.POSITIVE_INFINITY)) continue;
-                    boolean diagonal = direction[0] != 0 && direction[1] != 0;
-                    if (diagonal ? !terrain.canTraverseDiagonal(current, next) : !terrain.canTraverse(current, next)) continue;
-                    costs.put(next, cost);
-                    previous.put(next, current);
-                    open.add(new Entry(next, cost, cost + remaining(next, targetX, targetY, targetZ, followDistance)));
-                }
-            }
+            neighbors(terrain, start, current, next -> {
+                double cost = entry.cost + stepTicks(current, next);
+                if (cost + EPSILON >= costs.getOrDefault(next, Double.POSITIVE_INFINITY)) return;
+                costs.put(next, cost);
+                previous.put(next, current);
+                double heuristic = 5 * Math.max(0, Math.hypot(next.centerX() - targetX, next.centerZ() - targetZ) - followDistance);
+                open.add(new Entry(next, cost, cost + heuristic));
+            });
         }
         List<Point> steps = new ArrayList<>();
         for (Point point = best; !point.equals(start); point = previous.get(point)) steps.add(point);

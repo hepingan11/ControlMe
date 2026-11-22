@@ -94,9 +94,10 @@ function validateSchema(value, schema, path = "参数") {
  * handlers remain on the backend and must validate all arguments again.
  */
 export class ToolRegistry {
-  constructor({ maxTools = 64 } = {}) {
+  constructor({ maxTools = 64, dispatch = (tool, args, context) => tool.handler(args, context) } = {}) {
     this.maxTools = Number.isInteger(maxTools) && maxTools > 0 ? maxTools : 64;
     this.tools = new Map();
+    this.dispatch = dispatch;
   }
 
   register({ name, description, parameters = { type: "object", properties: {}, additionalProperties: false }, handler, readOnly = false, timeoutMs = null } = {}) {
@@ -140,8 +141,8 @@ export class ToolRegistry {
     return [...this.tools.values()];
   }
 
-  definitions() {
-    return this.list().map((tool) => ({
+  definitions(names = null) {
+    return this.list().filter((tool) => !names || names.has(tool.name)).map((tool) => ({
       type: "function",
       function: {
         name: tool.name,
@@ -157,7 +158,7 @@ export class ToolRegistry {
     try {
       const args = normalizeArguments(rawArguments);
       validateSchema(args, tool.parameters, "工具参数");
-      const result = await tool.handler(args, Object.freeze({ ...context, tool: tool.name, readOnly: tool.readOnly }));
+      const result = await this.dispatch(tool, args, Object.freeze({ ...context, tool: tool.name, readOnly: tool.readOnly }));
       return result === undefined ? { ok: true } : result;
     } catch (error) {
       return { ok: false, executionError: error instanceof Error ? error.message : String(error) };

@@ -21,8 +21,12 @@ function taskFromObservation(observation, kind) {
   return clone(source);
 }
 
-function isUrgentTransition(previous, current) {
-  return Boolean(current && TERMINAL_STATES.has(String(current.state || "")) && current.state !== previous?.state);
+function isUrgentTransition(kind, previous, current) {
+  const state = current?.state;
+  if (!TERMINAL_STATES.has(state) || state === previous?.state) return false;
+  if (kind === "move" && state === "stuck") return false;
+  if (["move", "block_action", "craft"].includes(kind) && state === "completed") return false;
+  return true;
 }
 
 /** Polls live Mod state and turns changes into queue events. Chat is only one
@@ -103,9 +107,7 @@ export class MinecraftEventSource {
         current: after,
         changedAt: this.now(),
       }, {
-        // Successful completion of an awaited atomic call must not cancel that same call.
-        source: "minecraft-event-source", windowId, urgent: isUrgentTransition(before, after)
-          && (!["move", "block_action", "craft"].includes(kind) || !["completed", "cancelled"].includes(after?.state)),
+        source: "minecraft-event-source", windowId, urgent: isUrgentTransition(kind, before, after),
       });
     }
     this.snapshots.set(windowId, current);

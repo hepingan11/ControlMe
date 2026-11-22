@@ -17,27 +17,29 @@
 
       <div class="workspace-pill"><span class="live-dot"></span><span>本地工作区</span><b>●</b></div>
       <nav class="nav-list" aria-label="主导航">
-        <button class="nav-item active" data-section="overview"><span class="nav-icon">⌂</span>总览</button>
-        <button class="nav-item" data-section="chat"><span class="nav-icon">◌</span>聊天中心</button>
-        <button class="nav-item" data-section="automation"><span class="nav-icon">◈</span>自动化</button>
-        <button class="nav-item" data-section="world"><span class="nav-icon">⌁</span>世界状态</button>
+        <a class="nav-item" href="/overview" data-route title="总览"><span class="nav-icon">⌂</span>总览</a>
+        <a class="nav-item" href="/chat" data-route title="聊天中心"><span class="nav-icon">◌</span>聊天中心</a>
+        <a class="nav-item" href="/traces" data-route title="对话追踪"><span class="nav-icon">⋮</span>对话追踪</a>
+        <a class="nav-item" href="/automation" data-route title="自动化"><span class="nav-icon">◈</span>自动化</a>
+        <a class="nav-item" href="/world" data-route title="世界状态"><span class="nav-icon">⌁</span>世界状态</a>
       </nav>
       <div class="nav-label">管理</div>
       <nav class="nav-list">
-        <button class="nav-item" data-section="settings"><span class="nav-icon">⚙</span>设置</button>
-        <button class="nav-item" data-section="knowledge"><span class="nav-icon">▤</span>知识库</button>
-        <button class="nav-item" data-section="experiences"><span class="nav-icon">✦</span>经验学习</button>
+        <a class="nav-item" href="/settings" data-route title="设置"><span class="nav-icon">⚙</span>设置</a>
+        <a class="nav-item" href="/parameters" data-route title="参数设置"><span class="nav-icon">⊞</span>参数设置</a>
+        <a class="nav-item" href="/knowledge" data-route title="知识库"><span class="nav-icon">▤</span>知识库</a>
+        <a class="nav-item" href="/experiences" data-route title="经验学习"><span class="nav-icon">✦</span>经验学习</a>
       </nav>
 
       <div class="sidebar-bottom">
-        <div class="version"><span class="status-dot"></span><span>Mod API 正常</span><small>v0.3.0</small></div>
+        <div class="version"><span class="status-dot"></span><span id="sidebarConnection">正在检查 Mod API</span><small>v0.3.0</small></div>
         <div class="profile"><div class="avatar">AI</div><div><strong>我的机器人</strong><small>本地管理员</small></div><span class="more">•••</span></div>
       </div>
     </aside>
 
     <main class="main-content">
       <header class="topbar">
-        <div class="breadcrumb"><span>工作区</span><i>/</i><strong>控制中心</strong></div>
+        <div class="breadcrumb"><span>工作区</span><i>/</i><strong id="breadcrumbTitle">总览</strong></div>
         <div class="top-actions">
           <button class="icon-button" id="refreshButton" title="刷新数据" aria-label="刷新数据">↻</button>
           <button class="outline-button" id="openChatButton"><span>＋</span> 快速发消息</button>
@@ -46,129 +48,20 @@
 
       <div class="page-body">
         <section class="welcome-row">
-          <div><p class="eyebrow" id="todayLabel">MINECRAFT AI · CONTROL CENTER</p><h1>晚上好，管理员 <span>✦</span></h1><p class="subheading">你的世界正在被稳稳守护，今天也来看看机器人。</p></div>
+          <div><p class="eyebrow" id="pageEyebrow">WORKSPACE OVERVIEW</p><h1 id="pageTitle" tabindex="-1">总览</h1><p class="subheading" id="pageDescription">查看工作区状态和最近聊天。</p></div>
           <div class="connection-controls">
             <div class="connection-chip" id="connectionChip"><span class="status-dot"></span><span id="connectionText">正在检查连接…</span></div>
             <label class="window-select-wrap" id="windowSelector" hidden><span>操作窗口</span><select id="windowSelect" aria-label="选择要操作的 Minecraft 窗口"><option value="">请选择窗口</option></select></label>
+            <button id="applyAutomationWindow" class="text-button window-apply" type="button" hidden>将当前窗口用于自动回复</button>
           </div>
         </section>
 
-        <section class="hero-card">
-          <div class="hero-copy"><div class="hero-tag">MINECRAFT AI · ONLINE</div><h2>让每一次冒险，<br /><span>都有人回应。</span></h2><p>从聊天到自动化，把你的 Minecraft 世界交给一个可靠的智能搭档。</p><button class="primary-button" id="heroChatButton">开始聊天 <span>→</span></button></div>
-          <div class="hero-art" aria-hidden="true"><div class="moon"></div><div class="pixel-cloud cloud-a"></div><div class="pixel-cloud cloud-b"></div><div class="mountain mountain-a"></div><div class="mountain mountain-b"></div><div class="ground"></div><div class="bot-orb"><span>✦</span></div></div>
-        </section>
-
-        <section class="metric-grid">
-          <article class="metric-card"><div class="metric-head"><span>聊天消息</span><span class="metric-icon green">◌</span></div><strong id="messageCount">—</strong><div class="metric-foot positive">↑ <span>实时读取</span></div></article>
-          <article class="metric-card"><div class="metric-head"><span>桥接延迟</span><span class="metric-icon purple">ϟ</span></div><strong>低</strong><div class="metric-foot">本地连接 · <span>稳定</span></div></article>
-          <article class="metric-card"><div class="metric-head"><span>运行状态</span><span class="metric-icon orange">◉</span></div><strong id="runtimeStatus">检查中</strong><div class="metric-foot"><span id="logStatus">等待同步</span></div></article>
-          <article class="metric-card"><div class="metric-head"><span>待扩展模块</span><span class="metric-icon blue">✧</span></div><strong>04</strong><div class="metric-foot">自动化 · 任务 · 更多</div></article>
-        </section>
-
-        <section class="content-grid">
-          <article class="panel chat-panel" id="chatPanel">
-            <div class="panel-header"><div><p class="panel-kicker">LIVE FEED</p><h3>游戏聊天</h3></div><button class="text-button" id="viewAllButton">查看全部 <span>→</span></button></div>
-            <div class="chat-feed" id="chatFeed"><div class="loading-state"><span class="spinner"></span>正在读取游戏日志…</div></div>
-            <form class="composer" id="messageForm"><div class="composer-icon">✦</div><input id="messageInput" maxlength="256" autocomplete="off" placeholder="输入一条消息，发送到 Minecraft…" /><button type="submit" class="send-button" title="发送">↑</button></form>
-          </article>
-
-          <div class="right-column">
-          <article class="panel quick-panel"><div class="panel-header"><div><p class="panel-kicker">SHORTCUTS</p><h3>快捷操作</h3></div></div><div class="quick-grid"><button class="quick-action" data-action="chat"><span class="quick-icon green">◌</span><b>发送消息</b><small>与游戏内玩家交流</small></button><button class="quick-action" data-action="refresh"><span class="quick-icon purple">↻</span><b>同步日志</b><small>读取最新聊天记录</small></button></div></article>
-            <article class="panel activity-panel"><div class="panel-header"><div><p class="panel-kicker">SYSTEM</p><h3>最近活动</h3></div></div><div class="activity-list"><div class="activity-item"><span class="activity-line green"></span><div><b>控制台已启动</b><p>本地服务等待连接</p></div><time>刚刚</time></div><div class="activity-item"><span class="activity-line purple"></span><div><b>客户端 Mod API 就绪</b><p>支持程序级聊天控制</p></div><time>刚刚</time></div><div class="activity-item muted"><span class="activity-line"></span><div><b>更多能力即将到来</b><p>自动化、世界状态、任务</p></div><time>—</time></div></div></article>
-          </div>
-        </section>
-
-        <section class="panel settings-panel" id="settingsPanel" hidden>
-          <div class="panel-header"><div><p class="panel-kicker">AUTOMATION</p><h3>AI 自动回复</h3></div><span class="automation-state" id="automationState">未启用</span></div>
-          <form class="settings-form" id="automationForm">
-            <label class="switch-row"><span><b>启用自动回复</b><small>实时监听游戏聊天中的触发词</small></span><input id="automationEnabled" type="checkbox" /></label>
-            <label class="switch-row"><span><b>记录经验学习</b><small>关闭后不再保存新的对话经验，已有经验仍可继续参考</small></span><input id="experienceLearningEnabled" type="checkbox" /></label>
-            <label class="switch-row"><span><b>同步语音回答</b><small>文字发送后，通过 Plasmo Voice 在游戏内播放 AI 语音</small></span><input id="voiceReplyEnabled" type="checkbox" /></label>
-            <div class="form-grid">
-              <label><span>触发名称（不含 @）</span><input id="triggerName" maxlength="80" placeholder="MinecraftAI" required /></label>
-              <label><span>目标 Minecraft 窗口</span><select id="automationWindowId"><option value="">单窗口时自动选择</option></select></label>
-              <label><span>Base URL</span><input id="aiBaseUrl" maxlength="500" placeholder="https://api.openai.com/v1" required /></label>
-              <label><span>LLM 接口格式</span><select id="aiApiFormat"><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
-              <label><span>Agent 执行模式</span><select id="executionMode"><option value="tools">工具调用（兼容模式）</option><option value="commands">命令流（推荐试用）</option></select></label>
-              <label><span>模型</span><input id="aiModel" maxlength="200" placeholder="gpt-4o-mini" required /></label>
-              <label><span>语音 Base URL <small id="voiceBaseUrlHint">留空使用 AI Base URL</small></span><input id="voiceBaseUrl" maxlength="500" placeholder="留空则使用上面的 Base URL" /></label>
-              <label><span>语音模型</span><input id="voiceModel" maxlength="200" placeholder="gpt-4o-mini-tts" required /></label>
-              <label><span>语音音色</span><input id="voiceName" maxlength="80" placeholder="alloy" required /></label>
-              <label class="wide"><span>API Key <small id="apiKeyHint"></small></span><input id="aiApiKey" type="password" maxlength="1000" autocomplete="off" placeholder="留空则保留已保存的 Key" /></label>
-              <label><span>Temperature</span><input id="aiTemperature" type="number" min="0" max="2" step="0.1" /></label>
-              <label><span>最大回复 Token</span><input id="aiMaxTokens" type="number" min="16" max="2048" step="1" /></label>
-              <label><span>历史消息条数 <small>1～100 条</small></span><input id="contextMessages" type="number" min="1" max="100" step="1" /></label>
-              <label><span>历史上下文字符数 <small>256～30000</small></span><input id="contextChars" type="number" min="256" max="30000" step="1" /></label>
-              <label><span>语音接口</span><select id="voiceProvider"><option value="openai">OpenAI 兼容</option><option value="voicerss">VoiceRSS 免费（350 次/天）</option><option value="qwen">千问 TTS（实时语音合成）</option></select></label>
-              <label><span>播放方式</span><select id="voiceOutput"><option value="local">本机播放（推荐）</option><option value="microphone">模拟麦克风发送给玩家</option></select></label>
-              <label><span>语音 API Key <small id="voiceApiKeyHint"></small></span><input id="voiceApiKey" type="password" maxlength="1000" autocomplete="off" placeholder="VoiceRSS / 千问 TTS 的独立 Key" /></label>
-              <label class="wide"><span>系统提示词</span><textarea id="aiSystemPrompt" maxlength="8000" rows="5" required></textarea></label>
-              <label><span>语音语言</span><input id="voiceLanguage" maxlength="20" value="zh-cn" placeholder="zh-cn" required /></label>
-              <label><span>语音速度</span><input id="voiceRate" type="number" min="-10" max="10" step="1" value="0" /></label>
-            </div>
-            <div class="settings-actions"><button class="primary-button" type="submit">保存自动回复设置</button><button class="outline-button" type="button" id="aiCheckButton">检查 AI 接口</button><button class="outline-button" type="button" id="voiceCheckButton">检查语音连接</button><span id="automationSaveStatus"></span><span id="aiCheckStatus"></span></div>
-          </form>
-          <div class="automation-monitor" id="automationMonitor">等待配置</div>
-          <div class="automation-monitor" id="voiceMonitor">模拟麦克风由附近其他玩家收听，发送者默认听不到自己的声音。</div>
-        </section>
-
-        <section class="panel knowledge-panel" id="knowledgePanel" hidden>
-          <div class="panel-header"><div><p class="panel-kicker">KNOWLEDGE BASE</p><h3>知识库</h3><small id="knowledgeCount">0 条知识</small></div><button class="outline-button" id="newKnowledgeButton" type="button">新增条目</button></div>
-          <form class="knowledge-form" id="knowledgeForm" hidden>
-            <input id="knowledgeId" type="hidden" />
-            <div class="form-grid">
-              <label><span>标题</span><input id="knowledgeTitle" maxlength="160" required placeholder="例如：服务器规则" /></label>
-              <label><span>关键词（逗号分隔）</span><input id="knowledgeKeywords" maxlength="1600" placeholder="规则, 生存服, 禁止" /></label>
-              <label class="wide"><span>内容</span><textarea id="knowledgeContent" maxlength="6000" rows="7" required placeholder="填写机器人可以参考的事实、规则或回答内容"></textarea></label>
-              <label class="knowledge-enabled"><input id="knowledgeEnabled" type="checkbox" checked /> 启用这条知识</label>
-            </div>
-            <div class="settings-actions"><button class="primary-button" type="submit">保存条目</button><button class="text-button" id="cancelKnowledgeButton" type="button">取消</button><span id="knowledgeSaveStatus"></span></div>
-          </form>
-          <div class="knowledge-list" id="knowledgeList"><div class="loading-state">正在读取知识库</div></div>
-        </section>
-
-        <section class="panel knowledge-panel" id="experiencePanel" hidden>
-          <div class="panel-header"><div><p class="panel-kicker">EXPERIENCE LOOP</p><h3>经验学习</h3><small id="experienceCount">0 条经验</small></div></div>
-          <form class="knowledge-form" id="experienceForm">
-            <div class="form-grid">
-              <label><span>用户问题</span><input id="experienceUserMessage" maxlength="1000" required placeholder="例如：挖矿前先检查什么？" /></label>
-              <label><span>经验规则</span><input id="experienceLesson" maxlength="2400" required placeholder="例如：先读取背包并按优先级切换镐子" /></label>
-              <label class="wide"><span>参考回答</span><textarea id="experienceReply" maxlength="2000" rows="3" required placeholder="填写审核后允许参考的回答"></textarea></label>
-            </div>
-            <div class="settings-actions"><button class="primary-button" type="submit">提交待审核经验</button><span id="experienceSaveStatus"></span></div>
-          </form>
-          <div class="knowledge-list" id="experienceList"><div class="loading-state">正在读取经验库</div></div>
-        </section>
-
-        <section class="roadmap"><div><p class="panel-kicker">BUILDING THE FUTURE</p><h3>你的机器人，下一步想做什么？</h3><p>页面结构已经为更多能力留好位置。</p></div><div class="roadmap-tags"><span>自动化任务</span><span>定时提醒</span><span>世界监控</span><span>插件中心</span></div></section>
-        <section class="panel settings-panel" id="miningPanel" hidden>
-          <div class="panel-header"><div><p class="panel-kicker">MINING TASK</p><h3>第一阶段有限挖矿</h3></div><span class="automation-state" id="miningState">空闲</span></div>
-          <form class="settings-form" id="miningForm">
-            <div class="form-grid">
-              <label><span>挖矿模式</span><select id="miningStrategy"><option value="ore">目标矿石</option><option value="nearby">附近目标方块</option></select></label>
-              <label><span>目标方块 ID（逗号分隔）</span><input id="miningTargets" value="minecraft:coal_ore,minecraft:iron_ore" maxlength="600" required /></label>
-              <label><span>目标数量</span><input id="miningQuantity" type="number" min="1" max="256" value="8" required /></label>
-              <label><span>最大运行分钟</span><input id="miningMinutes" type="number" min="0.1" max="30" step="0.1" value="2" required /></label>
-              <label><span>最大挖掘方块数</span><input id="miningMaxBlocks" type="number" min="1" max="512" value="32" required /></label>
-              <label class="knowledge-enabled"><input id="miningReturnWhenFull" type="checkbox" /> 背包满时停止</label>
-            </div>
-            <div class="settings-actions"><button class="primary-button" type="submit" id="miningStartButton">开始挖矿</button><button class="outline-button" type="button" id="miningStopButton">停止</button><span id="miningSaveStatus"></span></div>
-          </form>
-          <pre class="automation-monitor" id="miningMonitor">等待任务</pre>
-        </section>
-        <section class="panel settings-panel" id="followPanel" hidden>
-          <div class="panel-header"><div><p class="panel-kicker">FOLLOW TASK</p><h3>跟随行走模式</h3></div><span class="automation-state" id="followState">空闲</span></div>
-          <div class="settings-form">
-            <div class="switch-row"><span><strong>无视周围安全行走</strong><small>允许通过危险方块并接受更大的下落风险；仍会遵守实体碰撞和游戏本身的物理限制。</small></span><button class="outline-button" type="button" id="followSafetyButton">启用</button></div>
-            <div class="settings-actions"><button class="outline-button" type="button" id="followRefreshButton">刷新跟随状态</button><button class="outline-button" type="button" id="followStopButton">停止跟随</button><span id="followSaveStatus"></span></div>
-          </div>
-          <pre class="automation-monitor" id="followMonitor">等待任务</pre>
-        </section>
-
+        <div id="routeOutlet" aria-busy="true"><div class="loading-state"><span class="spinner"></span>正在加载页面…</div></div>
       </div>
     </main>
   </div>
   <div class="toast" id="toast" role="status"></div>
-  <script src="/app.js"></script>
+  <noscript><p class="noscript-message">请启用 JavaScript 以使用控制台。</p></noscript>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

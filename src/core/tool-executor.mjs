@@ -30,7 +30,7 @@ function failure(message, extra = {}) {
  * urgent event can interrupt the active call and settle the remaining queue.
  */
 export class ToolExecutor {
-  constructor({ registry, maxCalls = 32, callTimeoutMs = 120_000, now = () => Date.now() } = {}) {
+  constructor({ registry, maxCalls = 32, callTimeoutMs = 120_000, now = () => Date.now(), waitForCleanup = false } = {}) {
     if (!registry || typeof registry.invoke !== "function") throw new Error("ToolExecutor 需要 ToolRegistry");
     if (!Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 256) throw new Error("工具批次上限必须在 1 到 256 之间");
     if (!Number.isInteger(callTimeoutMs) || callTimeoutMs < 100 || callTimeoutMs > 15 * 60_000) throw new Error("工具超时必须在 100 毫秒到 15 分钟之间");
@@ -38,6 +38,7 @@ export class ToolExecutor {
     this.maxCalls = maxCalls;
     this.callTimeoutMs = callTimeoutMs;
     this.now = now;
+    this.waitForCleanup = waitForCleanup;
     this.runState = null;
   }
 
@@ -112,7 +113,7 @@ export class ToolExecutor {
         }
         const startedAt = this.now();
         await safeHook("started", { call, startedAt });
-        const result = await this.executeOne(call, context, state);
+        const result = await this.executeOne(call, context, state, hooks.beforeInvoke);
         const finishedAt = this.now();
         state.results.push({ call, result, startedAt, finishedAt });
         await safeHook("finished", { call, result, startedAt, finishedAt, cancelled: Boolean(result?.cancelled) });
@@ -126,14 +127,14 @@ export class ToolExecutor {
     }
   }
 
-  async executeOne(call, context, state) {
+  async executeOne(call, context, state, beforeInvoke) {
     if (!call.name) return failure("模型返回了没有工具名的调用");
     let args;
     try { args = normalizeArguments(call.arguments); } catch (error) {
       return failure(error instanceof Error ? error.message : String(error));
     }
     const operation = Promise.resolve()
-      .then(() => this.registry.invoke(call.name, args, { ...context, signal: state.controller.signal, callId: call.id }))
+      .then(() => beforeInvoke?.(call, args) ?? this.registry.invoke(call.name, args, { ...context, signal: state.controller.signal, callId: call.id }))
       .catch((error) => failure(error instanceof Error ? error.message : String(error)));
     const abort = new Promise((resolve) => {
       if (state.controller.signal.aborted) {
@@ -156,6 +157,7 @@ export class ToolExecutor {
       state.reason = result.executionError;
       state.controller.abort(state.reason);
     }
+    if (this.waitForCleanup && state.controller.signal.aborted) await operation;
     return result;
   }
 }

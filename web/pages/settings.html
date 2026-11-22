@@ -1,0 +1,60 @@
+        <section class="panel model-profiles-panel" id="modelProfilesPanel">
+          <div class="panel-header"><div><p class="panel-kicker">MODEL PROFILES</p><h3>模型预设</h3></div><span class="model-profile-active" id="activeModelProfile" role="status">正在读取当前模型…</span></div>
+          <div class="model-profile-toolbar">
+            <label><span>已保存的预设</span><select id="modelProfileSelect" aria-label="选择模型预设"><option value="">选择已保存的预设</option></select></label>
+            <button class="primary-button" type="button" id="activateModelProfileButton" disabled>切换并生效</button>
+            <button class="outline-button" type="button" id="editModelProfileButton" disabled>编辑</button>
+            <button class="text-button" type="button" id="deleteModelProfileButton" disabled>删除</button>
+            <button class="outline-button" type="button" id="newModelProfileButton">保存当前模型为新预设</button>
+          </div>
+          <p class="model-profile-help">最多保存 20 个预设。切换仅更改模型、接口地址、接口格式、Key、Temperature 和 Token 上限；其他设置及未提交的非模型表单不变。当前对话继续使用原模型，新对话使用切换后的模型。</p>
+          <form class="model-profile-editor" id="modelProfileForm" hidden>
+            <h4 id="modelProfileEditorTitle">新增模型预设</h4>
+            <div class="form-grid">
+              <label><span>预设名称</span><input id="modelProfileName" maxlength="80" required placeholder="例如：日常聊天 / 复杂任务" /></label>
+              <label><span>模型标识</span><input id="modelProfileModel" maxlength="200" required /></label>
+              <label><span>Base URL</span><input id="modelProfileBaseUrl" maxlength="500" required /></label>
+              <label><span>LLM 接口格式</span><select id="modelProfileApiFormat"><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
+              <label><span>Temperature</span><input id="modelProfileTemperature" type="number" min="0" max="2" step="0.1" required /></label>
+              <label><span>最大回复 Token</span><input id="modelProfileMaxTokens" type="number" min="16" max="2048" step="1" required /></label>
+              <label class="wide"><span>预设 API Key <small id="modelProfileKeyHint"></small></span><input id="modelProfileApiKey" type="password" maxlength="1000" autocomplete="off" placeholder="留空时由后端保留已有 Key" /></label>
+              <label class="knowledge-enabled wide"><input id="modelProfileClearKey" type="checkbox" /> 清除这个预设的 API Key</label>
+            </div>
+            <div class="settings-actions"><button class="primary-button" type="submit" id="saveModelProfileButton">保存预设</button><button class="text-button" type="button" id="cancelModelProfileButton">取消</button><small>保存只更新预设；点击「切换并生效」才会更改当前模型。</small></div>
+          </form>
+          <p class="model-profile-status" id="modelProfileStatus" role="status"></p>
+        </section>
+        <section class="panel settings-panel" id="settingsPanel">
+          <div class="panel-header"><div><p class="panel-kicker">CONFIGURATION</p><h3>AI 与语音配置</h3></div><span class="automation-state" id="automationState">未启用</span></div>
+          <form class="settings-form" id="automationForm">
+            <label class="switch-row"><span><b>启用自动回复</b><small>实时监听游戏聊天中的触发词</small></span><input id="automationEnabled" type="checkbox" /></label>
+            <label class="switch-row"><span><b>记录经验学习</b><small>关闭后不再保存新的对话经验，已有经验仍可继续参考</small></span><input id="experienceLearningEnabled" type="checkbox" /></label>
+            <label class="switch-row"><span><b>同步语音回答</b><small>文字发送后，通过 Plasmo Voice 在游戏内播放 AI 语音</small></span><input id="voiceReplyEnabled" type="checkbox" /></label>
+            <div class="form-grid">
+              <label><span>触发名称（不含 @）</span><input id="triggerName" maxlength="80" placeholder="MinecraftAI" required /></label>
+              <label><span>目标 Minecraft 窗口</span><input id="automationWindowId" type="text" readonly aria-describedby="automationWindowHint" /><small id="automationWindowHint">跟随顶部操作窗口</small></label>
+              <label><span>Base URL</span><input id="aiBaseUrl" maxlength="500" placeholder="https://api.openai.com/v1" required /></label>
+              <label><span>LLM 接口格式</span><select id="aiApiFormat"><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
+              <label><span>Agent 执行模式</span><select id="executionMode"><option value="tools">工具调用（兼容模式）</option><option value="commands">命令流（推荐试用）</option></select></label>
+              <label><span>模型</span><input id="aiModel" maxlength="200" placeholder="gpt-4o-mini" required /></label>
+              <label class="wide"><span>AI 指令白名单 <small>每行一个 /指令名，清空表示禁用 AI 指令</small></span><textarea id="commandWhitelist" maxlength="4224" rows="4" spellcheck="false" placeholder="/tpa&#10;/home&#10;/warp"></textarea><small>后端只匹配第一个完整指令名。例如 /tpa 允许 /tpa 任意玩家，但不允许 /tpall 或 /minecraft:tpa；参数可自由填写，整条指令限单行 256 字符。保存后立即生效，已有传送工具也受此白名单限制。需要支持 /command 接口的新版 Mod。</small></label>
+              <label><span>语音 Base URL <small id="voiceBaseUrlHint">留空使用 AI Base URL</small></span><input id="voiceBaseUrl" maxlength="500" placeholder="留空则使用上面的 Base URL" /></label>
+              <label><span>语音模型</span><input id="voiceModel" maxlength="200" placeholder="gpt-4o-mini-tts" required /></label>
+              <label><span>语音音色</span><input id="voiceName" maxlength="80" placeholder="alloy" required /></label>
+              <label class="wide"><span>API Key <small id="apiKeyHint"></small></span><input id="aiApiKey" type="password" maxlength="1000" autocomplete="off" placeholder="留空则保留已保存的 Key" /></label>
+              <label><span>Temperature</span><input id="aiTemperature" type="number" min="0" max="2" step="0.1" /></label>
+              <label><span>最大回复 Token</span><input id="aiMaxTokens" type="number" min="16" max="2048" step="1" /></label>
+              <label><span>历史消息条数 <small>1～100 条</small></span><input id="contextMessages" type="number" min="1" max="100" step="1" /></label>
+              <label><span>历史上下文字符数 <small>256～30000</small></span><input id="contextChars" type="number" min="256" max="30000" step="1" /></label>
+              <label><span>语音接口</span><select id="voiceProvider"><option value="openai">OpenAI 兼容</option><option value="voicerss">VoiceRSS 免费（350 次/天）</option><option value="qwen">千问 TTS（实时语音合成）</option></select></label>
+              <label><span>播放方式</span><select id="voiceOutput"><option value="local">本机播放（推荐）</option><option value="microphone">模拟麦克风发送给玩家</option></select></label>
+              <label><span>语音 API Key <small id="voiceApiKeyHint"></small></span><input id="voiceApiKey" type="password" maxlength="1000" autocomplete="off" placeholder="VoiceRSS / 千问 TTS 的独立 Key" /></label>
+              <label class="wide"><span>系统提示词</span><textarea id="aiSystemPrompt" maxlength="8000" rows="5" required></textarea></label>
+              <label><span>语音语言</span><input id="voiceLanguage" maxlength="20" value="zh-cn" placeholder="zh-cn" required /></label>
+              <label><span>语音速度</span><input id="voiceRate" type="number" min="-10" max="10" step="1" value="0" /></label>
+            </div>
+            <div class="settings-actions"><button class="primary-button" type="submit">保存自动回复设置</button><button class="outline-button" type="button" id="aiCheckButton">检查 AI 接口</button><button class="outline-button" type="button" id="voiceCheckButton">检查语音连接</button><span id="automationSaveStatus"></span><span id="aiCheckStatus"></span></div>
+          </form>
+          <div class="automation-monitor" id="automationMonitor">等待配置</div>
+          <div class="automation-monitor" id="voiceMonitor">模拟麦克风由附近其他玩家收听，发送者默认听不到自己的声音。</div>
+        </section>

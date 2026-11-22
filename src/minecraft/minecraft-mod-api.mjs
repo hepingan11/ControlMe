@@ -1,10 +1,14 @@
 ﻿import http from "node:http";
 import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import { PICKAXE_PRIORITY, recognizeMiningPickaxes } from "./mining-tools.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { validateSchema } from "../core/tool-registry.mjs";
 import { SCAN_BLOCKS_SCHEMA, BREAK_BLOCK_SCHEMA, PLACE_BLOCK_SCHEMA, MOVE_TO_SCHEMA } from "./minecraft-atomic-schema.mjs";
 import { RECIPES_SCHEMA, CRAFT_SCHEMA } from "./minecraft-crafting-schema.mjs";
+import { normalizeCommandText } from "./minecraft-command-policy.mjs";
+import { normalizePlayerUuid } from "../core/companion-memory.mjs";
 
 const DEFAULT_REGISTRY_DIR = String.raw`G:\Game\[PCL启动器打包]RO26.2性能优化+生电轻量版 1.0.1\.minecraft\versions\[PCL启动器打包]RO26.2性能优化+生电轻量版\minecraft-ai\windows`;
 
@@ -36,7 +40,7 @@ function requestJson(window, pathname, { method = "GET", body, timeoutMs = 4000,
         let value;
         try { value = text ? JSON.parse(text) : {}; } catch { value = { ok: false, error: "Mod API 返回了无效 JSON" }; }
         if ((response.statusCode ?? 500) < 200 || (response.statusCode ?? 500) >= 300 || (value.ok === false && !allowErrorBody)) {
-          reject(new Error(value.error || `Mod API 请求失败（${response.statusCode ?? "unknown"}）`));
+          reject(Object.assign(new Error(value.error || `Mod API 请求失败（${response.statusCode ?? "unknown"}）`), { statusCode: response.statusCode }));
         } else {
           resolve(value);
         }
@@ -95,6 +99,7 @@ function normalizeWindow(raw, filename) {
     port,
     token,
     title: String(raw.title ?? `Minecraft · ${id}`),
+    logPath: typeof raw.logPath === "string" && path.isAbsolute(raw.logPath) ? raw.logPath : null,
     app: "fabric-mod",
     registryFile: filename,
   };
@@ -118,9 +123,17 @@ export function validateMessage(message) {
 }
 
 export async function discoverWindows() {
+  const shared = path.join(homedir(), ".minecraft-ai", "windows");
+  const directories = process.env.MC_AI_REGISTRY_DIR?.trim() ? [getRegistryDir()] : [...new Set([getRegistryDir(), shared])];
+  const found = await Promise.all(directories.map(discoverRegistryWindows));
+  const windows = new Map(found.flat().map((window) => [window.id, window]));
+  return [...windows.values()].sort((left, right) => left.id.localeCompare(right.id));
+}
+
+async function discoverRegistryWindows(directory) {
   let entries;
   try {
-    entries = await readdir(getRegistryDir(), { withFileTypes: true });
+    entries = await readdir(directory, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -128,21 +141,32 @@ export async function discoverWindows() {
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
     try {
-      const raw = JSON.parse(await readFile(`${getRegistryDir()}\\${entry.name}`, "utf8"));
+      const raw = JSON.parse(await readFile(path.join(directory, entry.name), "utf8"));
       const window = normalizeWindow(raw, entry.name);
       if (!window) continue;
       const health = await requestJson(window, "/health");
       if (health.ok !== true) continue;
-      windows.push({ ...window, title: String(health.title ?? window.title), connected: health.connected !== false });
+      windows.push({ ...window, title: String(health.title ?? window.title), connected: health.connected !== false, accountId: normalizePlayerUuid(health.accountId) });
     } catch {
       // Stale registry entries are ignored; the client removes them on shutdown.
     }
   }
-  return windows.sort((a, b) => a.id.localeCompare(b.id));
+  return windows;
 }
 
 export async function sendChat(window, message) {
-  return requestJson(window, "/chat", { method: "POST", body: { message: validateMessage(message) }, timeoutMs: 8000 });
+  const text = validateMessage(message);
+  if (text.startsWith("/")) throw new Error("普通聊天不能发送指令，请使用受后台白名单校验的 minecraft_command 工具");
+  return requestJson(window, "/chat", { method: "POST", body: { message: text }, timeoutMs: 8000 });
+}
+
+export async function sendCommand(window, command) {
+  const plan = normalizeCommandText(command);
+  let result;
+  try { result = await requestJson(window, "/command", { method: "POST", body: { command: plan.command }, timeoutMs: 8000 }); }
+  catch (error) { throw new Error(`Minecraft 指令提交失败：${error.message}；需要支持 /command 的新版 Mod，超时后请先查看游戏内结果，不要自动重试`); }
+  if (result.commandBridgeVersion !== 1 || result.submitted !== true) throw new Error("Mod 未确认指令提交，请更新 Mod 并完全重启 Minecraft");
+  return result;
 }
 
 export async function sendVoice(window, wavBuffer, { mode = "local" } = {}) {
@@ -171,11 +195,20 @@ export async function getEnvironment(window) {
   return requestJson(window, "/environment", { timeoutMs: 8000 });
 }
 
-export async function scanBlocks(window, args = {}, { timeoutMs = 8000 } = {}) {
+export async function scanBlocks(window, args = {}, { timeoutMs = 8000, range, treeOnly } = {}) {
   validateSchema(args, SCAN_BLOCKS_SCHEMA);
   const coordinates = ["x", "y", "z"].filter((key) => args[key] !== undefined);
   if (coordinates.length && coordinates.length !== 3) throw new Error("扫描中心必须同时提供 x、y、z");
-  return requestJson(window, "/blocks/scan", { method: "POST", body: { radius: 8, maxResults: 32, ...args }, timeoutMs });
+  const body = { radius: 8, maxResults: 32, ...args };
+  if (treeOnly === true) body.treeOnly = true;
+  if (range) {
+    body.radius = Math.min(body.radius, range.radius);
+    const verticalRadius = body.verticalRadius ?? Math.min(body.radius, 16);
+    if (body.verticalRadius !== undefined || verticalRadius > range.verticalRadius) {
+      body.verticalRadius = Math.min(verticalRadius, range.verticalRadius);
+    }
+  }
+  return requestJson(window, "/blocks/scan", { method: "POST", body, timeoutMs });
 }
 
 export async function inspectBlocks(window, { dimension, positions } = {}, { timeoutMs = 8000 } = {}) {
@@ -187,16 +220,26 @@ export async function inspectBlocks(window, { dimension, positions } = {}, { tim
   return requestJson(window, "/blocks/inspect", { method: "POST", body: { dimension, positions }, timeoutMs });
 }
 
+export async function quoteOreStands(window, args) {
+  try {
+    return await requestJson(window, "/ore/quote", { method: "POST", body: args, timeoutMs: 8000 });
+  } catch (error) {
+    if (error.statusCode === 404) throw new Error("当前 Mod 不支持寻矿路径估价，请更新并重启 Minecraft");
+    throw error;
+  }
+}
+
 export async function startBlueprintBuild(window, args, { signal, timeoutMs = 30_000, onStarted, onProgress } = {}) {
   if (!args || typeof args !== "object" || !Array.isArray(args.targets) || args.targets.length < 1 || args.targets.length > 32_768) throw new Error("蓝图 targets 数量无效");
-  let live = await requestJson(window, "/blueprint/start", { method: "POST", body: args, timeoutMs });
+  signal?.throwIfAborted();
+  const deadline = Date.now() + timeoutMs;
+  let live = await requestJson(window, "/blueprint/start", { method: "POST", body: args, timeoutMs: Math.min(8_000, timeoutMs) });
   const task = live?.blueprint;
   const id = task?.id;
   if (!id) throw new Error("Mod 未返回蓝图任务 ID，请完全重启 Minecraft 并加载新版 Mod");
-  await onStarted?.(task);
-  const deadline = Date.now() + timeoutMs;
   let settled = false;
   try {
+    await onStarted?.(task);
     while (live.blueprint?.active) {
       if (signal?.aborted) throw new Error("蓝图建造已取消");
       if (Date.now() >= deadline) throw new Error("等待 Mod 蓝图任务超时");
@@ -265,18 +308,22 @@ export function moveTo(window, args, options = {}) {
 
 export function breakBlock(window, args, options = {}) {
   validateSchema(args, BREAK_BLOCK_SCHEMA);
-  return runAtomicOperation(window, "/blocks", "action", args, { timeoutMs: 25_000, ...options, startPath: "/blocks/break" });
+  const body = { ...args };
+  if (options.treeHarvest === true) body.treeHarvest = true;
+  if (options.allowThroughWallMining === true && !args.naturalLeaf) body.allowThroughWallMining = true;
+  if (options.orePillar !== undefined) body.orePillar = options.orePillar;
+  return runAtomicOperation(window, "/blocks", "action", options.safeOreOpening === true ? { ...args, safeOreOpening: true } : body, { timeoutMs: 95_000, ...options, startPath: "/blocks/break" });
 }
 
 export function placeBlock(window, args, options = {}) {
   validateSchema(args, PLACE_BLOCK_SCHEMA);
-  return runAtomicOperation(window, "/blocks", "action", { face: "up", ...args }, { timeoutMs: 25_000, ...options, startPath: "/blocks/place" });
+  return runAtomicOperation(window, "/blocks", "action", { face: "up", ...args }, { timeoutMs: 95_000, ...options, startPath: "/blocks/place" });
 }
 
 async function stopAndWait(window, path, key, operationId) {
   let stopping = await requestJson(window, `${path}/stop`, { method: "POST", body: { taskId: operationId }, timeoutMs: 8000 });
   // Crafting may need to wait for an outstanding server fill and recover materials.
-  const cleanupDeadline = Date.now() + 6000;
+  const cleanupDeadline = Date.now() + (stopping?.[key]?.assisted ? 30_000 : 6000);
   while (stopping?.[key]?.id === operationId && stopping[key].active && Date.now() < cleanupDeadline) {
     await delay(100);
     stopping = await requestJson(window, `${path}/status`, { timeoutMs: 8000 });
@@ -371,13 +418,17 @@ export function validateMiningPlan(raw = {}) {
   };
 }
 
-export async function startMining(window, plan) {
+export async function startMining(window, plan, { allowThroughWallMining } = {}) {
   const validatedPlan = validateMiningPlan(plan);
   const inventory = await getInventory(window);
   const pickaxes = recognizeMiningPickaxes(inventory);
   if (!pickaxes.length) throw new Error("背包中没有可用的镐，无法开始自动挖矿");
   if (inventory.miningToolSelection !== "pickaxe_priority_v1") throw new Error("当前 Mod 尚不支持按优先级切换背包镐子，请更新 Mod 并重启 Minecraft");
-  const result = await requestJson(window, "/mining/start", { method: "POST", body: validatedPlan, timeoutMs: 8000 });
+  if (allowThroughWallMining !== undefined && inventory.miningVisibilityPolicy !== true) {
+    throw new Error("当前 Mod 尚不支持穿墙挖掘开关，请更新 Mod 并重启 Minecraft");
+  }
+  const body = allowThroughWallMining === undefined ? validatedPlan : { ...validatedPlan, allowThroughWallMining };
+  const result = await requestJson(window, "/mining/start", { method: "POST", body, timeoutMs: 8000 });
   return { ...result, inventory, toolRecognition: { priority: PICKAXE_PRIORITY, pickaxes, preferred: pickaxes[0] } };
 }
 

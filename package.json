@@ -10,5 +10,8 @@
   "dependencies": {
     "prismarine-nbt": "^2.8.0",
     "ws": "^8.22.0"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.15"
   }
 }

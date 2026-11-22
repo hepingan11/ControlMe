@@ -1,0 +1,14 @@
+        <section class="panel knowledge-panel" id="knowledgePanel">
+          <div class="panel-header"><div><p class="panel-kicker">KNOWLEDGE BASE</p><h3>知识库</h3><small id="knowledgeCount">0 条知识</small></div><button class="outline-button" id="newKnowledgeButton" type="button">新增条目</button></div>
+          <form class="knowledge-form" id="knowledgeForm" hidden>
+            <input id="knowledgeId" type="hidden" />
+            <div class="form-grid">
+              <label><span>标题</span><input id="knowledgeTitle" maxlength="160" required placeholder="例如：服务器规则" /></label>
+              <label><span>关键词（逗号分隔）</span><input id="knowledgeKeywords" maxlength="1600" placeholder="规则, 生存服, 禁止" /></label>
+              <label class="wide"><span>内容</span><textarea id="knowledgeContent" maxlength="6000" rows="7" required placeholder="填写机器人可以参考的事实、规则或回答内容"></textarea></label>
+              <label class="knowledge-enabled"><input id="knowledgeEnabled" type="checkbox" checked /> 启用这条知识</label>
+            </div>
+            <div class="settings-actions"><button class="primary-button" type="submit">保存条目</button><button class="text-button" id="cancelKnowledgeButton" type="button">取消</button><span id="knowledgeSaveStatus"></span></div>
+          </form>
+          <div class="knowledge-list" id="knowledgeList"><div class="loading-state">正在读取知识库</div></div>
+        </section>

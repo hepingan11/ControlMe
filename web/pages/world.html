@@ -1,0 +1,47 @@
+<section class="world-grid">
+  <article class="panel world-player">
+    <div class="panel-header world-heading">
+      <div><h3>环境状态</h3><p id="worldPlayer">等待 Minecraft 状态</p></div>
+      <small id="worldEnvironmentStatus" role="status"></small>
+    </div>
+    <div class="world-vitals" id="worldVitals" hidden>
+      <div class="world-metric"><span>维度</span><strong id="worldDimension">—</strong><small id="worldGround">—</small></div>
+      <div class="world-metric"><span>坐标</span><div class="world-coordinates" id="worldCoordinates"></div><small id="worldFacing">—</small></div>
+      <div class="world-metric"><span>生命值 <b id="worldHealthValue">—</b></span><meter id="worldHealth" min="0" max="20" aria-label="生命值"></meter></div>
+      <div class="world-metric"><span>饥饿值 <b id="worldFoodValue">—</b></span><meter id="worldFood" min="0" max="20" aria-label="饥饿值"></meter><small id="worldSaturation">—</small></div>
+    </div>
+  </article>
+
+  <article class="panel world-surroundings" id="worldSurroundings" hidden>
+    <div class="panel-header world-heading"><div><h3>附近实体</h3><p>俯视玩家周围，北向上</p></div><small id="worldEntityCount"></small></div>
+    <div class="world-surroundings-body">
+      <div class="world-radar" aria-hidden="true">
+        <span class="world-radar-north">N</span><span class="world-radar-east">E</span><span class="world-radar-south">S</span><span class="world-radar-west">W</span>
+        <div id="worldRadarMarkers"></div><span class="world-radar-player" id="worldRadarPlayer"></span>
+      </div>
+      <ol class="world-entities" id="worldEntities" aria-label="附近实体，按距离排序"></ol>
+      <div class="world-radar-legend"><span><i class="world-entity-dot player"></i>其他玩家</span><span><i class="world-entity-dot loot"></i>掉落物</span><span><i class="world-entity-dot entity"></i>其他实体</span></div>
+    </div>
+  </article>
+
+  <article class="panel world-terrain" id="worldTerrain" hidden>
+    <div class="panel-header world-heading"><div><h3>方块切片</h3><p>玩家所在方块为中心，北向上</p></div></div>
+    <div class="world-terrain-body">
+      <label class="world-layer">高度 <select id="worldBlockLayer"><option value="1">上方 · Y+1</option><option value="0">当前 · Y</option><option value="-1" selected>脚下 · Y−1</option></select></label>
+      <div class="world-blocks" id="worldBlocks" aria-label="九宫格方块切片"></div>
+    </div>
+  </article>
+
+  <article class="panel world-backpack">
+    <div class="panel-header world-heading"><div><h3>背包状态</h3><p id="worldInventorySummary">—</p></div><small id="worldInventoryStatus" role="status"></small></div>
+    <div class="world-inventory" id="worldInventory" hidden></div>
+  </article>
+
+  <details class="panel world-raw">
+    <summary>原始 JSON</summary>
+    <div class="world-raw-grid">
+      <div><h3>环境</h3><pre class="world-data" id="environmentData"></pre></div>
+      <div><h3>背包</h3><pre class="world-data" id="inventoryData"></pre></div>
+    </div>
+  </details>
+</section>

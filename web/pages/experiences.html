@@ -1,0 +1,12 @@
+        <section class="panel knowledge-panel" id="experiencePanel">
+          <div class="panel-header"><div><p class="panel-kicker">EXPERIENCE LOOP</p><h3>经验学习</h3><small id="experienceCount">0 条经验</small></div><div class="experience-toolbar"><label><input id="experienceSelectAll" type="checkbox" /> 全选</label><button class="danger-mode" id="deleteSelectedExperiences" type="button" disabled>批量删除 <span id="selectedExperienceCount">0</span></button></div></div>
+          <form class="knowledge-form" id="experienceForm">
+            <div class="form-grid">
+              <label><span>用户问题</span><input id="experienceUserMessage" maxlength="1000" required placeholder="例如：挖矿前先检查什么？" /></label>
+              <label><span>经验规则</span><input id="experienceLesson" maxlength="2400" required placeholder="例如：先读取背包并按优先级切换镐子" /></label>
+              <label class="wide"><span>参考回答</span><textarea id="experienceReply" maxlength="2000" rows="3" required placeholder="填写审核后允许参考的回答"></textarea></label>
+            </div>
+            <div class="settings-actions"><button class="primary-button" type="submit">提交待审核经验</button><span id="experienceSaveStatus"></span></div>
+          </form>
+          <div class="knowledge-list" id="experienceList"><div class="loading-state">正在读取经验库</div></div>
+        </section>

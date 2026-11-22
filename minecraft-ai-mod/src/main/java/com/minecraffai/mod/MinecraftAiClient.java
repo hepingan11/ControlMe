@@ -6,17 +6,36 @@ import com.google.gson.JsonParser;
 import com.mojang.logging.LogUtils;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import org.slf4j.Logger;
 
@@ -100,6 +119,9 @@ public final class MinecraftAiClient implements ClientModInitializer {
         client = Minecraft.getInstance();
         try {
             startApi();
+            HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR,
+                Identifier.fromNamespaceAndPath("minecraft-ai", "activity"),
+                (graphics, ticks) -> ActivityHud.render(graphics, client.font, controlledHudStatus()));
             Runtime.getRuntime().addShutdownHook(new Thread(this::stopApi, "minecraft-ai-api-shutdown"));
             LOGGER.info("Minecraft AI local API started on {}:{}", LOOPBACK_HOST, port);
         } catch (Exception error) {
@@ -118,6 +140,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         server.createContext("/environment", exchange -> withAuth(exchange, this::handleEnvironment));
         server.createContext("/blocks/scan", exchange -> withAuth(exchange, this::handleBlockScan));
         server.createContext("/blocks/inspect", exchange -> withAuth(exchange, this::handleBlockInspect));
+        server.createContext("/ore/quote", exchange -> withAuth(exchange, this::handleOreQuote));
         server.createContext("/blocks/break", exchange -> withAuth(exchange, this::handleBlockBreak));
         server.createContext("/blocks/place", exchange -> withAuth(exchange, this::handleBlockPlace));
         server.createContext("/blocks/status", exchange -> withAuth(exchange, e -> followRequest(e, "GET", this::atomicStatusResponse)));
@@ -141,6 +164,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         server.createContext("/follow/stop", exchange -> withAuth(exchange, this::handleFollowStop));
         server.createContext("/follow/safety", exchange -> withAuth(exchange, this::handleFollowSafety));
         server.createContext("/chat", exchange -> withAuth(exchange, this::handleChat));
+        server.createContext("/command", exchange -> withAuth(exchange, this::handleCommand));
         server.createContext("/voice", exchange -> withAuth(exchange, this::handleVoice));
         server.setExecutor(Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "minecraft-ai-api");
@@ -175,7 +199,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
     }
 
     private void writeRegistry() throws IOException {
-        Path directory = FabricLoader.getInstance().getGameDir().resolve("minecraft-ai").resolve("windows");
+        Path directory = Path.of(System.getProperty("user.home"), ".minecraft-ai", "windows");
         Files.createDirectories(directory);
         registryFile = directory.resolve(instanceId + ".json");
         JsonObject registry = new JsonObject();
@@ -184,6 +208,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         registry.addProperty("port", port);
         registry.addProperty("token", token);
         registry.addProperty("title", safeTitle());
+        registry.addProperty("logPath", FabricLoader.getInstance().getGameDir().resolve("logs").resolve("latest.log").toAbsolutePath().toString());
         registry.addProperty("minecraftVersion", "26.2");
         registry.addProperty("apiVersion", 1);
         registry.addProperty("updatedAt", Instant.now().toString());
@@ -227,6 +252,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         }
         JsonObject response = baseResponse();
         response.addProperty("title", safeTitle());
+        response.addProperty("accountId", client.getUser().getProfileId().toString());
         response.addProperty("connected", client.player != null && client.level != null);
         response.addProperty("atomicActionsVersion", 1);
         response.addProperty("craftingVersion", 1);
@@ -245,11 +271,25 @@ public final class MinecraftAiClient implements ClientModInitializer {
         String activity = currentActivity();
         response.addProperty("activity", activity);
         response.addProperty("activityText", activityText(activity));
+        var screen = client.gui.screen();
+        if (screen != null) response.addProperty("screen", screen.getClass().getSimpleName());
         if (client.player != null) response.addProperty("spectator", client.player.isSpectator());
         if (client.gameMode != null && client.gameMode.getPlayerMode() != null) {
             response.addProperty("gameMode", client.gameMode.getPlayerMode().getName());
         }
-        if (client.player != null) response.addProperty("player", client.player.getName().getString());
+        if (client.player != null) {
+            response.addProperty("player", client.player.getName().getString());
+            response.addProperty("playerUuid", client.player.getUUID().toString());
+        }
+        var localServer = client.getSingleplayerServer();
+        if (localServer != null) {
+            String savePath = localServer.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize().toString();
+            response.addProperty("localWorldId", UUID.nameUUIDFromBytes(savePath.getBytes(StandardCharsets.UTF_8)).toString());
+            response.addProperty("accountId", client.getUser().getProfileId().toString());
+        } else {
+            var multiplayerServer = client.getCurrentServer();
+            if (multiplayerServer != null) response.addProperty("serverAddress", multiplayerServer.ip);
+        }
         if (client.level != null) response.addProperty("world", client.level.dimension().identifier().toString());
         if (miningTask != null) response.add("mining", miningTask.toJson());
         if (followTask != null) response.add("follow", followTask.toJson());
@@ -271,6 +311,41 @@ public final class MinecraftAiClient implements ClientModInitializer {
         if (client.gameMode != null && client.gameMode.isDestroying()) return "breaking";
         if (client.player.input != null && client.player.input.hasForwardImpulse()) return "moving";
         return "idle";
+    }
+
+    private ActivityHud.Status controlledHudStatus() {
+        if (client.player == null || client.level == null || !client.player.isAlive()) return null;
+        ActivityHud.Status status;
+        if (moveTask != null && moveTask.active && moveTask.level == client.level) {
+            status = switch (moveTask.state) {
+                case "paused" -> new ActivityHud.Status("paused", true, moveTask.position);
+                case "pathfinding" -> new ActivityHud.Status("pathfinding", true, moveTask.position);
+                default -> new ActivityHud.Status("moving", false, moveTask.position);
+            };
+        } else if (miningTask != null && miningTask.isActive()) {
+            status = switch (miningTask.state) {
+                case "waiting_target" -> new ActivityHud.Status("waiting_for_ore", true);
+                case "equipping" -> new ActivityHud.Status("equipping", false);
+                case "moving" -> new ActivityHud.Status("moving", false, miningTask.currentTarget);
+                default -> new ActivityHud.Status("mining", false);
+            };
+        } else if (blueprintTask != null && blueprintTask.active && blueprintTask.level == client.level) {
+            status = new ActivityHud.Status("building", false);
+        } else if (followTask != null && followTask.isActive() && followTask.level == client.level) {
+            status = switch (followTask.state) {
+                case "paused" -> new ActivityHud.Status("paused", true);
+                case "holding" -> new ActivityHud.Status("holding", true);
+                case "pathfinding" -> new ActivityHud.Status("pathfinding", true, followTask.destination);
+                default -> new ActivityHud.Status("following", false, followTask.destination);
+            };
+        } else if (crafting != null && crafting.isActive()) {
+            status = new ActivityHud.Status("crafting", false);
+        } else if (atomicTask != null && atomicTask.active && atomicTask.level == client.level) {
+            status = new ActivityHud.Status(atomicTask.kind.equals("break") ? "breaking" : "placing", false);
+        } else {
+            return null;
+        }
+        return client.isPaused() ? new ActivityHud.Status("paused", true, status.destination()) : status;
     }
 
     private String activityText(String activity) {
@@ -297,6 +372,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
             if (message.isEmpty()) throw new IllegalArgumentException("消息不能为空");
             if (message.length() > MAX_MESSAGE_LENGTH) throw new IllegalArgumentException("消息长度不能超过 256 个字符");
             if (message.contains("\r") || message.contains("\n")) throw new IllegalArgumentException("消息不能包含换行");
+            if (message.startsWith("/")) throw new IllegalArgumentException("指令必须通过后台白名单校验后使用 /command 接口提交");
             if (client.player == null || client.level == null) {
                 respond(exchange, 409, error("Minecraft 尚未进入世界"));
                 return;
@@ -319,6 +395,42 @@ public final class MinecraftAiClient implements ClientModInitializer {
             respond(exchange, 504, error("Minecraft 客户端响应超时"));
         } catch (Exception error) {
             respond(exchange, 400, error(error.getMessage() == null ? "请求无效" : error.getMessage()));
+        }
+    }
+
+    private void handleCommand(HttpExchange exchange) throws IOException {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            respond(exchange, 405, error("只支持 POST"));
+            return;
+        }
+        try {
+            JsonObject body = JsonParser.parseString(readBody(exchange)).getAsJsonObject();
+            if (!body.has("command") || !body.get("command").isJsonPrimitive()
+                    || !body.getAsJsonPrimitive("command").isString()) throw new IllegalArgumentException("指令必须是文本");
+            String command = MinecraftCommandText.normalize(body.get("command").getAsString());
+            if (client.player == null || client.level == null) {
+                respond(exchange, 409, error("Minecraft 尚未进入世界"));
+                return;
+            }
+            CompletableFuture<JsonObject> result = new CompletableFuture<>();
+            client.execute(() -> {
+                try {
+                    if (client.player == null || client.level == null) throw new IllegalStateException("Minecraft 尚未进入世界");
+                    client.player.connection.sendCommand(command.substring(1));
+                    JsonObject response = baseResponse();
+                    response.addProperty("commandBridgeVersion", 1);
+                    response.addProperty("submitted", true);
+                    response.addProperty("command", command);
+                    result.complete(response);
+                } catch (Throwable error) {
+                    result.completeExceptionally(error);
+                }
+            });
+            respond(exchange, 200, result.get(5, TimeUnit.SECONDS));
+        } catch (java.util.concurrent.TimeoutException error) {
+            respond(exchange, 504, error("指令提交等待超时，是否已发送尚不确定，请先查看游戏结果，不要自动重试"));
+        } catch (Exception error) {
+            respond(exchange, 400, error(error.getMessage() == null ? "指令请求无效" : error.getMessage()));
         }
     }
 
@@ -644,6 +756,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         response.addProperty("selectedSlot", inventory.getSelectedSlot());
         response.addProperty("slotCount", inventory.getContainerSize());
         response.addProperty("miningToolSelection", "pickaxe_priority_v1");
+        response.addProperty("miningVisibilityPolicy", true);
         response.add("items", items);
         return response;
     }
@@ -915,6 +1028,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
                 finishFollowing("target_lost", "目标已离线、离开加载范围或超过 64 格，跟随停止"); return;
             }
             task.distance = Math.sqrt(target.distanceToSqr(client.player));
+            task.destination = target.blockPosition();
             if (client.isPaused() || client.gui.screen() != null) {
                 releaseFollowInput(); task.state = "paused"; task.message = "等待关闭界面或恢复游戏后继续跟随 " + task.targetName;
                 task.lastPosition = client.player.position(); task.stalledTicks = 0;
@@ -986,8 +1100,14 @@ public final class MinecraftAiClient implements ClientModInitializer {
     private final class FollowTerrain implements FollowPathfinder.Terrain {
         private final Map<FollowPathfinder.Point, List<Double>> heights = new HashMap<>();
         private final boolean ignoreSafety;
+        private final Set<AABB> removed;
 
-        private FollowTerrain(boolean ignoreSafety) { this.ignoreSafety = ignoreSafety; }
+        private FollowTerrain(boolean ignoreSafety) { this(ignoreSafety, Set.of()); }
+
+        private FollowTerrain(boolean ignoreSafety, Set<AABB> removed) {
+            this.ignoreSafety = ignoreSafety;
+            this.removed = removed;
+        }
 
         private AABB body(double x, double y, double z) {
             double radius = client.player.getBbWidth() / 2.0 - 0.001;
@@ -1005,12 +1125,21 @@ public final class MinecraftAiClient implements ClientModInitializer {
                     }
                 }
             }
-            return client.level.noCollision(client.player, box);
+            return collisionFree(box);
+        }
+
+        private boolean collisionFree(AABB box) {
+            if (removed.isEmpty()) return client.level.noCollision(client.player, box);
+            if (!client.level.noEntityCollision(client.player, box) || !client.level.noBorderCollision(client.player, box)) return false;
+            for (var shape : client.level.getBlockCollisions(client.player, box)) {
+                if (!removed.contains(shape.bounds())) return false;
+            }
+            return true;
         }
 
         private boolean standable(double x, double y, double z) {
             var box = body(x, y, z);
-            return clear(box) && !client.level.noCollision(client.player, box.move(0, -0.05, 0));
+            return clear(box) && !collisionFree(box.move(0, -0.05, 0));
         }
 
         @Override
@@ -1020,7 +1149,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
                 Set<Double> candidates = new HashSet<>();
                 for (int y = (int) Math.floor(minY) - 1; y <= (int) Math.floor(maxY); y++) {
                     BlockPos pos = new BlockPos(x, y, z);
-                    if (!client.level.isLoaded(pos)) continue;
+                    if (!client.level.isLoaded(pos) || !removed.isEmpty() && removed.contains(new AABB(pos))) continue;
                     for (var shape : client.level.getBlockState(pos).getCollisionShape(client.level, pos).toAabbs()) {
                         double top = y + shape.maxY;
                         if (top < minY - 0.0001 || top > maxY + 0.0001) continue;
@@ -1154,6 +1283,259 @@ public final class MinecraftAiClient implements ClientModInitializer {
         respondOnFuture(exchange, result, "无法检查方块");
     }
 
+    private static final Set<String> ORE_OPENING_BLOCKS = Set.of("minecraft:stone", "minecraft:deepslate", "minecraft:tuff",
+        "minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:calcite", "minecraft:dirt", "minecraft:netherrack");
+
+    private void handleOreQuote(HttpExchange exchange) throws IOException {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            respond(exchange, 405, error("只支持 POST"));
+            return;
+        }
+        final JsonObject body;
+        try { body = JsonParser.parseString(readBody(exchange)).getAsJsonObject(); }
+        catch (Exception failure) { respond(exchange, 400, error("寻矿估价参数无效")); return; }
+        followRequest(exchange, "POST", () -> oreQuoteResponse(body));
+    }
+
+    private List<BlockPos> quotePositions(JsonObject body, String key, int limit) {
+        if (!body.has(key) || !body.get(key).isJsonArray() || body.getAsJsonArray(key).size() > limit) {
+            throw new IllegalArgumentException(key + " 超出估价容量");
+        }
+        Set<BlockPos> positions = new java.util.LinkedHashSet<>();
+        for (var item : body.getAsJsonArray(key)) positions.add(requestBlockPosition(item.getAsJsonObject()));
+        return List.copyOf(positions);
+    }
+
+    private JsonObject oreQuoteResponse(JsonObject body) {
+        requireAtomicWorld();
+        if (body.has("shortcutStand")) return oreShortcutResponse(body);
+        validateAtomicBody(body, Set.of("dimension", "stands", "targets", "allowThroughWallMining"), Set.of("dimension", "stands", "targets"));
+        requireDimension(body);
+        boolean through = readThroughWallMining(body);
+        var stands = quotePositions(body, "stands", 24);
+        var targets = quotePositions(body, "targets", 64);
+        var player = client.player;
+        var start = new FollowPathfinder.Point(player.blockPosition().getX(), player.getY(), player.blockPosition().getZ());
+        var terrain = new FollowTerrain(false);
+        boolean grounded = player.onGround() && terrain.standable(player.getX(), player.getY(), player.getZ());
+        Set<FollowPathfinder.Point> destinations = new java.util.LinkedHashSet<>();
+        for (BlockPos stand : stands) {
+            if (Math.abs(stand.getX() - start.x()) > FollowPathfinder.SEARCH_RADIUS
+                || Math.abs(stand.getZ() - start.z()) > FollowPathfinder.SEARCH_RADIUS) continue;
+            for (double height : terrain.standingHeights(stand.getX(), stand.getZ(), stand.getY() - 0.5, stand.getY() + 0.5)) {
+                destinations.add(new FollowPathfinder.Point(stand.getX(), height, stand.getZ()));
+            }
+        }
+        long deadline = System.nanoTime() + 45_000_000L;
+        var routes = grounded ? FollowPathfinder.quote(terrain, start, destinations, deadline)
+            : new FollowPathfinder.Quotes(Map.of(), true);
+        Map<FollowPathfinder.Point, Double> reachable = new java.util.LinkedHashMap<>();
+        if (grounded) reachable.put(start, 0.0);
+        routes.ticks().entrySet().stream().sorted(Map.Entry.comparingByValue())
+            .forEach(entry -> reachable.putIfAbsent(entry.getKey(), entry.getValue()));
+        JsonArray quotes = new JsonArray();
+        boolean incomplete = routes.budgetExhausted();
+        Map<BlockPos, Double> breakTimes = new HashMap<>();
+        Map<String, Integer> scaffoldInventory = pillarInventory();
+        Map<String, Double> recoveryTimes = new HashMap<>();
+        long inspectionDeadline = System.nanoTime() + 20_000_000L;
+        for (var entry : reachable.entrySet()) {
+            if (System.nanoTime() - inspectionDeadline >= 0) { incomplete = true; break; }
+            var point = entry.getKey();
+            boolean here = point.equals(start);
+            Vec3 eye = here ? player.getEyePosition() : new Vec3(point.centerX(), point.y() + player.getEyeHeight(), point.centerZ());
+            Vec3 feet = here ? player.position() : new Vec3(point.centerX(), point.y(), point.centerZ());
+            JsonArray opportunities = new JsonArray();
+            for (BlockPos target : targets) {
+                if (System.nanoTime() - inspectionDeadline >= 0) { incomplete = true; break; }
+                if (!client.level.isLoaded(target) || supportsPlayer(target, feet)) continue;
+                boolean inReach = eye.distanceToSqr(Vec3.atCenterOf(target)) <= 4.5 * 4.5;
+                PillarAssist pillar = null;
+                double recoveryTicks = 0;
+                if (!inReach) {
+                    if (scaffoldInventory.isEmpty()) continue;
+                    int height = pillarHeight(target, null, feet, eye);
+                    if (height == 0) continue;
+                    String material = PillarAssist.selectMaterial(scaffoldInventory, height, null);
+                    if (material == null) continue;
+                    BlockPos base = BlockPos.containing(feet);
+                    var materialState = BuiltInRegistries.BLOCK.getValue(Identifier.parse(material)).defaultBlockState();
+                    recoveryTicks = height * recoveryTimes.computeIfAbsent(material, unused -> estimateBreakTicks(base, materialState));
+                    if (!Double.isFinite(recoveryTicks)) continue;
+                    pillar = new PillarAssist(base, height, material);
+                }
+                double ticks = breakTimes.computeIfAbsent(target, this::estimateBreakTicks);
+                if (!Double.isFinite(ticks)) continue;
+                BlockPos opening = null;
+                if (inReach && !through && visibleHit(target, eye) == null) {
+                    opening = quoteOreOpening(target, eye, feet, targets, breakTimes);
+                    if (opening == null) continue;
+                }
+                JsonObject opportunity = MiningTask.blockPositionJson(target);
+                opportunity.addProperty("blockId", client.level.getBlockState(target).getBlock().builtInRegistryHolder().getRegisteredName());
+                opportunity.addProperty("miningTicks", ticks);
+                opportunity.addProperty("pickupTicks", 10 + 5 * feet.distanceTo(Vec3.atCenterOf(target)));
+                if (pillar != null) {
+                    JsonObject scaffold = new JsonObject();
+                    scaffold.addProperty("height", pillar.height);
+                    scaffold.addProperty("material", pillar.material);
+                    scaffold.addProperty("recoveryTicks", recoveryTicks);
+                    opportunity.add("pillar", scaffold);
+                }
+                if (opening != null) {
+                    JsonObject action = MiningTask.blockPositionJson(opening);
+                    action.addProperty("blockId", client.level.getBlockState(opening).getBlock().builtInRegistryHolder().getRegisteredName());
+                    action.addProperty("ticks", breakTimes.get(opening));
+                    opportunity.add("opening", action);
+                }
+                opportunities.add(opportunity);
+            }
+            if (opportunities.isEmpty()) continue;
+            JsonObject quote = new JsonObject();
+            quote.add("stand", MiningTask.blockPositionJson(new BlockPos(point.x(), (int) Math.round(point.y()), point.z())));
+            quote.addProperty("standingY", point.y());
+            quote.addProperty("here", here);
+            quote.addProperty("travelTicks", entry.getValue());
+            quote.add("ores", opportunities);
+            quotes.add(quote);
+        }
+        JsonObject response = baseResponse();
+        response.addProperty("dimension", client.level.dimension().identifier().toString());
+        response.addProperty("budgetExhausted", incomplete);
+        response.addProperty("localRadius", FollowPathfinder.SEARCH_RADIUS);
+        response.addProperty("shortcutSupported", true);
+        response.add("quotes", quotes);
+        return response;
+    }
+
+    private JsonObject oreShortcutResponse(JsonObject body) {
+        validateAtomicBody(body, Set.of("dimension", "shortcutStand", "maxCuts"), Set.of("dimension", "shortcutStand", "maxCuts"));
+        requireDimension(body);
+        BlockPos stand = requestBlockPosition(body.getAsJsonObject("shortcutStand"));
+        int maxCuts = integerField(body, "maxCuts", 1, 2, 1);
+        var player = client.player;
+        var base = player.blockPosition();
+        var response = baseResponse();
+        response.addProperty("dimension", body.get("dimension").getAsString());
+        if (!player.onGround() || client.isPaused() || client.gui.screen() instanceof ChatScreen
+                || Math.abs(player.getY() - base.getY()) > 0.05
+                || Math.abs(stand.getX() - base.getX()) > FollowPathfinder.SEARCH_RADIUS
+                || Math.abs(stand.getZ() - base.getZ()) > FollowPathfinder.SEARCH_RADIUS) return response;
+        var start = new FollowPathfinder.Point(base.getX(), player.getY(), base.getZ());
+        var terrain = new FollowTerrain(false);
+        if (!terrain.standable(player.getX(), player.getY(), player.getZ())) return response;
+        Set<FollowPathfinder.Point> destinations = new HashSet<>();
+        for (double height : terrain.standingHeights(stand.getX(), stand.getZ(), stand.getY() - 0.5, stand.getY() + 0.5)) {
+            destinations.add(new FollowPathfinder.Point(stand.getX(), height, stand.getZ()));
+        }
+        if (destinations.isEmpty() || destinations.contains(start)) return response;
+
+        var removal = new java.util.LinkedHashMap<BlockPos, Double>();
+        BlockPos cell = base;
+        for (int step = 0; step < 3; step++) {
+            int dx = stand.getX() - cell.getX(), dz = stand.getZ() - cell.getZ();
+            if (dx == 0 && dz == 0) break;
+            cell = Math.abs(dx) >= Math.abs(dz) ? cell.offset(Integer.signum(dx), 0, 0) : cell.offset(0, 0, Integer.signum(dz));
+            if (!fullPillarSupport(cell.below())) break;
+            for (BlockPos pos : List.of(cell, cell.above())) {
+                if (!client.level.isLoaded(pos)) return response;
+                var state = client.level.getBlockState(pos);
+                if (state.isAir()) continue;
+                if (!safeOreOpening(pos, player.position()) || !fullPillarSupport(pos) || !withinInteractionReach(pos)) return response;
+                double ticks = estimateBreakTicks(pos);
+                if (!Double.isFinite(ticks)) return response;
+                removal.put(pos, ticks);
+            }
+            if (!removal.isEmpty()) break;
+        }
+        if (removal.isEmpty() || removal.size() > maxCuts) return response;
+        BlockPos first = removal.keySet().stream().filter(pos -> visibleHit(pos) != null).findFirst().orElse(null);
+        if (first == null) return response;
+
+        double walkingTicks = FollowPathfinder.quote(terrain, start, destinations, System.nanoTime() + 20_000_000L)
+            .ticks().values().stream().mapToDouble(Double::doubleValue).min().orElse(Double.POSITIVE_INFINITY);
+        if (!Double.isFinite(walkingTicks)) return response;
+        Set<AABB> removed = new HashSet<>();
+        removal.keySet().forEach(pos -> removed.add(new AABB(pos)));
+        double shortcutTicks = FollowPathfinder.quote(new FollowTerrain(false, removed), start, destinations, System.nanoTime() + 20_000_000L)
+            .ticks().values().stream().mapToDouble(Double::doubleValue).min().orElse(Double.POSITIVE_INFINITY);
+        double openingTicks = removal.values().stream().mapToDouble(Double::doubleValue).sum();
+        if (shortcutTicks + openingTicks + 10 >= walkingTicks) return response;
+
+        JsonObject shortcut = new JsonObject();
+        JsonObject obstacle = MiningTask.blockPositionJson(first);
+        obstacle.addProperty("blockId", client.level.getBlockState(first).getBlock().builtInRegistryHolder().getRegisteredName());
+        shortcut.add("obstacle", obstacle);
+        shortcut.addProperty("walkingTicks", walkingTicks);
+        shortcut.addProperty("shortcutTicks", shortcutTicks);
+        shortcut.addProperty("openingTicks", openingTicks);
+        shortcut.addProperty("cuts", removal.size());
+        response.add("shortcut", shortcut);
+        return response;
+    }
+
+    private boolean supportsPlayer(BlockPos pos, Vec3 feet) {
+        return pos.getY() < feet.y && Math.abs(pos.getX() + 0.5 - feet.x) < 1 && Math.abs(pos.getZ() + 0.5 - feet.z) < 1;
+    }
+
+    private double estimateBreakTicks(BlockPos pos) {
+        return estimateBreakTicks(pos, client.level.getBlockState(pos));
+    }
+
+    private double estimateBreakTicks(BlockPos pos, BlockState state) {
+        double hardness = state.getDestroySpeed(client.level, pos);
+        if (state.isAir() || hardness < 0 || !state.getFluidState().isEmpty()) return Double.POSITIVE_INFINITY;
+        double speed = 0;
+        int chosen = -1;
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = client.player.getInventory().getItem(slot);
+            if (stack.isBroken() || !stack.canDestroyBlock(state, client.level, pos, client.player)
+                || (state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state))) continue;
+            double candidate = stack.getDestroySpeed(state);
+            if (candidate > speed) { speed = candidate; chosen = slot; }
+        }
+        if (chosen < 0) return Double.POSITIVE_INFINITY;
+        return Math.max(1, Math.ceil(hardness * 30 / speed)) + 14 + (chosen >= 9 ? 4 : 0);
+    }
+
+    private boolean safeOreOpening(BlockPos pos, Vec3 feet) {
+        if (!client.level.isLoaded(pos) || supportsPlayer(pos, feet)) return false;
+        var state = client.level.getBlockState(pos);
+        if (!ORE_OPENING_BLOCKS.contains(state.getBlock().builtInRegistryHolder().getRegisteredName())) return false;
+        for (Direction direction : Direction.values()) {
+            BlockPos neighbor = pos.relative(direction);
+            if (!client.level.isLoaded(neighbor) || !client.level.getFluidState(neighbor).isEmpty()) return false;
+            if (direction == Direction.UP && client.level.getBlockState(neighbor).getBlock() instanceof FallingBlock) return false;
+        }
+        return true;
+    }
+
+    private BlockPos quoteOreOpening(BlockPos target, Vec3 eye, Vec3 feet, List<BlockPos> targets, Map<BlockPos, Double> breakTimes) {
+        BlockPos best = null;
+        double bestTicks = Double.POSITIVE_INFINITY;
+        for (Direction face : Direction.values()) {
+            Vec3 aim = Vec3.atCenterOf(target).add(face.getStepX() * 0.499, face.getStepY() * 0.499, face.getStepZ() * 0.499);
+            var hit = client.level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, client.player));
+            if (hit.getType() != HitResult.Type.BLOCK) continue;
+            BlockPos blocker = hit.getBlockPos();
+            if (blocker.equals(target) || targets.contains(blocker) || !safeOreOpening(blocker, feet)
+                || eye.distanceToSqr(Vec3.atCenterOf(blocker)) > 4.5 * 4.5) continue;
+            double ticks = breakTimes.computeIfAbsent(blocker, this::estimateBreakTicks);
+            if (ticks >= bestTicks) continue;
+            var exposed = client.level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, client.player) {
+                @Override
+                public VoxelShape getBlockShape(BlockState state, BlockGetter world, BlockPos pos) {
+                    return pos.equals(blocker) ? Shapes.empty() : super.getBlockShape(state, world, pos);
+                }
+            });
+            if (exposed.getType() == HitResult.Type.BLOCK && exposed.getBlockPos().equals(target)) {
+                best = blocker;
+                bestTicks = ticks;
+            }
+        }
+        return best;
+    }
+
     private void handleBlueprintStart(HttpExchange exchange) throws IOException {
         if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) { respond(exchange, 405, error("只支持 POST")); return; }
         final JsonObject body;
@@ -1192,7 +1574,10 @@ public final class MinecraftAiClient implements ClientModInitializer {
         }
         targets.sort(Comparator.comparingInt((BlueprintTarget target) -> target.position.getY())
             .thenComparingInt(target -> target.position.getZ()).thenComparingInt(target -> target.position.getX()));
-        blueprintTask = new BlueprintTask(targets, body.has("allowBreaking") && body.get("allowBreaking").getAsBoolean(), client.level);
+        boolean allowBreaking = body.has("allowBreaking") && body.get("allowBreaking").getAsBoolean();
+        prepareActionInventory(false);
+        moveTask = null;
+        blueprintTask = new BlueprintTask(targets, allowBreaking, client.level);
         scheduleBlueprint();
         return blueprintStatusResponse();
     }
@@ -1234,16 +1619,21 @@ public final class MinecraftAiClient implements ClientModInitializer {
         BlueprintTask task = blueprintTask;
         if (task == null || !task.active) return;
         try {
+            if (client.level != task.level) throw new IllegalStateException("世界已切换");
             requireAtomicSafety();
-            if (client.level != task.level || client.isPaused() || client.gui.screen() != null) throw new IllegalStateException("世界已切换或游戏界面打开");
+            prepareActionInventory(false);
             if (System.currentTimeMillis() - task.startedAt > 30 * 60_000L) { finishBlueprint("timeout", "蓝图建造超过 30 分钟"); return; }
             if (task.waitingAtomic) {
                 if (atomicTask != null && atomicTask.active) return;
                 if (atomicTask == null || !atomicTask.id.equals(task.operationId)) throw new IllegalStateException("蓝图操作状态丢失");
                 if (!"completed".equals(atomicTask.state)) { finishBlueprint("error", atomicTask.message); return; }
                 BlueprintTarget target = task.targets.get(task.cursor);
-                if (!matchesBlueprintState(client.level.getBlockState(target.position), target)) { finishBlueprint("error", "放置完成但方块状态与蓝图不一致：" + target.position.toShortString()); return; }
-                task.completed++; task.cursor++; task.waitingAtomic = false; task.operationId = null;
+                if (atomicTask.kind.equals("place")) {
+                    if (!matchesBlueprintState(client.level.getBlockState(target.position), target)) { finishBlueprint("error", "放置完成但方块状态与蓝图不一致：" + target.position.toShortString()); return; }
+                    task.completed++;
+                    task.cursor++;
+                }
+                task.waitingAtomic = false; task.operationId = null;
                 if (task.cursor >= task.targets.size()) { finishBlueprint("completed", "蓝图建造完成"); return; }
             }
             if (moveTask != null && moveTask.active) { tickMove(); return; }
@@ -1263,11 +1653,11 @@ public final class MinecraftAiClient implements ClientModInitializer {
                     JsonObject started = breakBlockResponse(request);
                     task.waitingAtomic = true; task.operationId = started.getAsJsonObject("action").get("id").getAsString(); task.state = "clearing"; task.message = "正在清除蓝图目标位置的障碍"; return;
                 }
-                if (!withinReach(target.position)) {
+                Direction face = blueprintSupportFace(target.position, target.blockState);
+                if (!withinReach(target.position) && (face == null || planPillar(target.position, face, target.blockId) == null)) {
                     moveTask = new MoveTask(target.position, 2.5, client.level, client.player.position());
                     task.state = "moving"; task.message = "正在前往蓝图目标"; tickMove(); return;
                 }
-                Direction face = blueprintSupportFace(target.position, target.blockState);
                 if (face == null) { finishBlueprint("blocked", "蓝图目标没有可用支撑：" + target.position.toShortString()); return; }
                 JsonObject request = new JsonObject(); request.addProperty("x", target.position.getX()); request.addProperty("y", target.position.getY()); request.addProperty("z", target.position.getZ()); request.addProperty("dimension", task.level.dimension().identifier().toString()); request.addProperty("itemId", target.blockId); request.addProperty("face", face.getName()); request.addProperty("desiredState", target.blockState);
                 JsonObject started = placeBlockResponse(request);
@@ -1365,9 +1755,9 @@ public final class MinecraftAiClient implements ClientModInitializer {
         if (client.player.isSpectator() || !client.player.isAlive()) throw new IllegalStateException("玩家当前不能执行方块操作");
         if (client.player.getHealth() <= 6.0F || client.player.getFoodData().getFoodLevel() <= 6) throw new IllegalStateException("玩家生命或饥饿值过低，已拒绝方块操作");
         if (client.player.isInLava() || client.player.isPassenger() || client.player.getAbilities().flying) throw new IllegalStateException("玩家当前处于不安全状态");
-        requireMiningInventoryAccess();
         if (miningTask != null && miningTask.isActive()) throw new IllegalStateException("挖矿任务正在运行，请先停止任务");
         if (followTask != null && followTask.isActive()) throw new IllegalStateException("跟随任务正在运行，请先停止任务");
+        if (crafting != null && crafting.isActive()) throw new IllegalStateException("合成任务正在运行，请先停止合成");
     }
 
     private BlockPos requestBlockPosition(JsonObject body) {
@@ -1400,7 +1790,8 @@ public final class MinecraftAiClient implements ClientModInitializer {
 
     private JsonObject scanBlocksResponse(JsonObject body) {
         requireAtomicWorld();
-        validateAtomicBody(body, Set.of("x", "y", "z", "radius", "verticalRadius", "maxResults", "blocks"), Set.of());
+        validateAtomicBody(body, Set.of("x", "y", "z", "radius", "verticalRadius", "maxResults", "blocks", "treeOnly"), Set.of());
+        boolean treeOnly = treeFlag(body, "treeOnly");
         for (String name : List.of("radius", "verticalRadius", "maxResults")) {
             if (body.has(name) && (!body.get(name).isJsonPrimitive() || !body.getAsJsonPrimitive(name).isNumber()
                 || !Double.isFinite(body.get(name).getAsDouble()) || body.get(name).getAsDouble() != Math.rint(body.get(name).getAsDouble()))) throw new IllegalArgumentException(name + " 必须是整数");
@@ -1435,13 +1826,29 @@ public final class MinecraftAiClient implements ClientModInitializer {
             candidates.add(pos);
         }
         candidates.sort(Comparator.comparingDouble(pos -> client.player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5)));
+        Map<BlockPos, Boolean> treeChecks = new HashMap<>();
+        int inspected = 0;
         for (BlockPos pos : candidates) {
             if (blocks.size() >= maxResults) break;
+            if (treeOnly && ++inspected > maxResults * 4) break;
+            if (treeOnly && !hasTreeCanopy(pos, treeChecks)) continue;
+            var state = client.level.getBlockState(pos);
+            boolean visible = visibleHit(pos) != null;
+            boolean inReach = withinInteractionReach(pos);
             JsonObject item = blockPositionJsonWithDistance(pos);
-            item.addProperty("blockId", client.level.getBlockState(pos).getBlock().builtInRegistryHolder().getRegisteredName());
+            item.addProperty("blockId", state.getBlock().builtInRegistryHolder().getRegisteredName());
             item.addProperty("loaded", true);
-            item.addProperty("visible", visibleHit(pos) != null);
-            item.addProperty("inReach", client.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) <= 4.5 * 4.5);
+            item.addProperty("visible", visible);
+            item.addProperty("inReach", inReach);
+            if (treeOnly) item.addProperty("treeCandidate", true);
+            if (!visible && inReach && state.is(BlockTags.LOGS)) {
+                BlockPos leaf = leafObstruction(pos);
+                if (leaf != null) {
+                    JsonObject obstruction = blockPositionJsonWithDistance(leaf);
+                    obstruction.addProperty("blockId", client.level.getBlockState(leaf).getBlock().builtInRegistryHolder().getRegisteredName());
+                    item.add("leafObstruction", obstruction);
+                }
+            }
             blocks.add(item);
         }
         JsonObject response = baseResponse();
@@ -1453,6 +1860,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         response.add("blocks", blocks);
         response.addProperty("matchedCount", candidates.size());
         response.addProperty("truncated", candidates.size() > maxResults);
+        if (treeOnly) response.addProperty("treeOnly", true);
         return response;
     }
 
@@ -1480,6 +1888,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
             }
             var state = client.level.getBlockState(pos);
             block.addProperty("blockId", state.getBlock().builtInRegistryHolder().getRegisteredName());
+            block.addProperty("blockState", BlockStateParser.serialize(state));
             block.addProperty("air", state.isAir());
             block.addProperty("replaceable", state.canBeReplaced());
             block.addProperty("collision", !state.getCollisionShape(client.level, pos).isEmpty());
@@ -1494,39 +1903,166 @@ public final class MinecraftAiClient implements ClientModInitializer {
     private void requireAtomicActionAvailable() {
         requireAtomicSafety();
         requireNoAtomicTask();
-        if (client.isPaused() || client.gui.screen() != null) throw new IllegalStateException("游戏已暂停或界面打开，无法执行方块操作");
     }
 
-    private JsonObject breakBlockResponse(JsonObject body) {
-        requireAtomicActionAvailable();
-        validateAtomicBody(body, Set.of("x", "y", "z", "dimension", "expectedBlockId"), Set.of("x", "y", "z", "dimension", "expectedBlockId"));
-        requireDimension(body);
-        BlockPos pos = requestBlockPosition(body);
-        requireInteractionReach(pos);
-        if (!client.level.isLoaded(pos)) throw new IllegalStateException("目标区块尚未加载");
-        var state = client.level.getBlockState(pos);
-        String blockId = state.getBlock().builtInRegistryHolder().getRegisteredName();
-        if (state.isAir()) throw new IllegalStateException("目标位置是空气");
-        if (!body.has("expectedBlockId") || !blockId.equals(body.get("expectedBlockId").getAsString())) throw new IllegalStateException("目标方块已变化，请重新扫描");
-        if (state.getDestroySpeed(client.level, pos) < 0) throw new IllegalStateException("目标方块不可破坏");
-        if (pos.getY() < client.player.getY() && Math.abs(pos.getX() + 0.5 - client.player.getX()) < 1
-            && Math.abs(pos.getZ() + 0.5 - client.player.getZ()) < 1) throw new IllegalStateException("禁止挖掘脚下支撑方块");
-        BlockHitResult hit = visibleHit(pos);
-        if (hit == null) throw new IllegalStateException("目标方块被遮挡");
-        // Select the best compatible tool using real inventory swaps, never local stack mutation.
+    private PillarAssist planPillar(BlockPos target, Direction face, String reservedItem) {
+        var player = client.player;
+        if (!player.onGround()) return null;
+        int height = pillarHeight(target, face, player.position(), player.getEyePosition());
+        if (height == 0) return null;
+        String material = PillarAssist.selectMaterial(pillarInventory(), height, reservedItem);
+        if (material == null) throw new IllegalStateException("垫高高缺少足够的低价值临时方块，需要 " + height + " 块");
+        return new PillarAssist(player.blockPosition(), height, material);
+    }
+
+    private Map<String, Integer> pillarInventory() {
+        Map<String, Integer> materials = new HashMap<>();
         var inventory = client.player.getInventory();
-        int chosen = inventory.getSelectedSlot();
-        double speed = -1;
         for (int slot = 0; slot < 36; slot++) {
             var stack = inventory.getItem(slot);
+            String material = stack.getItem().builtInRegistryHolder().getRegisteredName();
+            if (PillarAssist.MATERIALS.contains(material)) materials.merge(material, stack.getCount(), Integer::sum);
+        }
+        return materials;
+    }
+
+    private int pillarHeight(BlockPos target, Direction face, Vec3 feet, Vec3 eye) {
+        var base = BlockPos.containing(feet);
+        var center = Vec3.atCenterOf(target);
+        if (eye.distanceToSqr(center) <= 4.5 * 4.5 || target.getY() + 0.5 <= eye.y
+                || Math.hypot(center.x - eye.x, center.z - eye.z) > 4.5 || center.y - eye.y > 4.5 + PillarAssist.MAX_HEIGHT
+                || Math.abs(base.getY() - feet.y) > 0.05 || !centeredOnPillar(base, feet)
+                || !fullPillarSupport(base.below()) || !pillarAir(base) || !pillarAir(base.above())) return 0;
+        for (int height = 1; height <= PillarAssist.MAX_HEIGHT; height++) {
+            BlockPos landing = base.above(height);
+            if (landing.getY() >= client.level.getMaxY() || !pillarAir(landing.above()) || !pillarAir(landing)) return 0;
+            if (target.getX() == base.getX() && target.getZ() == base.getZ() && target.getY() < landing.getY() + 2) return 0;
+            Vec3 raisedEye = eye.add(0, height, 0);
+            if (raisedEye.distanceToSqr(Vec3.atCenterOf(target)) > 4.5 * 4.5) continue;
+            if (face == null ? visibleHit(target, raisedEye) == null : placementHit(target, face, raisedEye) == null) continue;
+            if (blueprintTask != null && blueprintTask.active) {
+                int top = landing.getY();
+                if (blueprintTask.targets.stream().anyMatch(entry -> entry.position.getX() == base.getX()
+                        && entry.position.getZ() == base.getZ() && entry.position.getY() >= base.getY() && entry.position.getY() < top)) return 0;
+            }
+            return height;
+        }
+        return 0;
+    }
+
+    private boolean centeredOnPillar(BlockPos base) {
+        return centeredOnPillar(base, client.player.position());
+    }
+
+    private PillarAssist confirmOrePillar(BlockPos target, com.google.gson.JsonElement quote) {
+        if (quote.isJsonNull()) {
+            if (withinReach(target)) return null;
+        } else if (quote.isJsonObject()) {
+            var request = quote.getAsJsonObject();
+            var quotedHeight = request.get("height");
+            var quotedMaterial = request.get("material");
+            if (request.size() != 2 || quotedHeight == null || !quotedHeight.isJsonPrimitive()
+                    || !quotedHeight.getAsJsonPrimitive().isNumber() || quotedMaterial == null
+                    || !quotedMaterial.isJsonPrimitive() || !quotedMaterial.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("寻矿垫高报价格式无效");
+            }
+            var player = client.player;
+            int height = player.onGround() ? pillarHeight(target, null, player.position(), player.getEyePosition()) : 0;
+            if (height > 0 && height == quotedHeight.getAsDouble()) {
+                String material = PillarAssist.selectMaterial(pillarInventory(), height, null);
+                if (material != null && material.equals(quotedMaterial.getAsString())) {
+                    return new PillarAssist(player.blockPosition(), height, material);
+                }
+            }
+        } else {
+            throw new IllegalArgumentException("寻矿垫高报价格式无效");
+        }
+        throw new IllegalStateException("寻矿垫高报价已变化");
+    }
+
+    private static boolean centeredOnPillar(BlockPos base, Vec3 feet) {
+        return Math.abs(feet.x - (base.getX() + 0.5)) <= 0.18
+            && Math.abs(feet.z - (base.getZ() + 0.5)) <= 0.18;
+    }
+
+    private boolean pillarAir(BlockPos pos) {
+        return client.level.isLoaded(pos) && client.level.getBlockState(pos).isAir();
+    }
+
+    private boolean fullPillarSupport(BlockPos pos) {
+        if (!client.level.isLoaded(pos)) return false;
+        var state = client.level.getBlockState(pos);
+        return state.getFluidState().isEmpty() && !state.hasBlockEntity()
+            && !FOLLOW_HAZARDS.contains(state.getBlock().builtInRegistryHolder().getRegisteredName())
+            && Block.isShapeFullBlock(state.getCollisionShape(client.level, pos));
+    }
+
+    private BlockHitResult placementHit(BlockPos target, Direction face, Vec3 eye) {
+        BlockPos support = target.relative(face.getOpposite());
+        if (!client.level.isLoaded(support)) return null;
+        Vec3 offset = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+        Vec3 center = Vec3.atCenterOf(support);
+        var hit = client.level.clip(new ClipContext(eye, center.add(offset.scale(0.499)),
+            ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(support) || hit.getDirection() != face) return null;
+        return new BlockHitResult(center.add(offset.scale(0.5)), face, support, false);
+    }
+
+    private int bestBreakSlot(BlockPos pos, BlockState state) {
+        double speed = -1;
+        int chosen = -1;
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = client.player.getInventory().getItem(slot);
             if (stack.isBroken() || !stack.canDestroyBlock(state, client.level, pos, client.player)
                 || (state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state))) continue;
             double candidate = stack.getDestroySpeed(state);
             if (candidate > speed) { speed = candidate; chosen = slot; }
         }
-        if (speed < 0) throw new IllegalStateException("背包中没有能正确采集目标的工具");
+        if (chosen < 0) throw new IllegalStateException("背包中没有能正确采集目标的工具");
+        return chosen;
+    }
+
+    private JsonObject breakBlockResponse(JsonObject body) {
+        requireAtomicActionAvailable();
+        validateAtomicBody(body, Set.of("x", "y", "z", "dimension", "expectedBlockId", "naturalLeaf", "allowThroughWallMining", "safeOreOpening", "orePillar", "treeHarvest"), Set.of("x", "y", "z", "dimension", "expectedBlockId"));
+        if (body.has("naturalLeaf") && (!body.get("naturalLeaf").isJsonPrimitive() || !body.getAsJsonPrimitive("naturalLeaf").isBoolean())) {
+            throw new IllegalArgumentException("naturalLeaf 必须是布尔值");
+        }
+        boolean naturalLeaf = body.has("naturalLeaf") && body.get("naturalLeaf").getAsBoolean();
+        boolean treeHarvest = treeFlag(body, "treeHarvest");
+        if (body.has("safeOreOpening") && (!body.get("safeOreOpening").isJsonPrimitive() || !body.getAsJsonPrimitive("safeOreOpening").isBoolean())) {
+            throw new IllegalArgumentException("safeOreOpening 必须是布尔值");
+        }
+        boolean oreOpening = body.has("safeOreOpening") && body.get("safeOreOpening").getAsBoolean();
+        if (body.has("orePillar") && (naturalLeaf || oreOpening)) throw new IllegalArgumentException("清理遮挡时不能使用寻矿垫高报价");
+        boolean allowThroughWallMining = readThroughWallMining(body) && !naturalLeaf && !oreOpening;
+        requireDimension(body);
+        BlockPos pos = requestBlockPosition(body);
+        PillarAssist pillar = body.has("orePillar") ? confirmOrePillar(pos, body.get("orePillar"))
+            : !naturalLeaf && !oreOpening ? planPillar(pos, null, null) : null;
+        if (pillar == null) requireInteractionReach(pos);
+        if (!client.level.isLoaded(pos)) throw new IllegalStateException("目标区块尚未加载");
+        var state = client.level.getBlockState(pos);
+        String blockId = state.getBlock().builtInRegistryHolder().getRegisteredName();
+        if (state.isAir()) throw new IllegalStateException("目标位置是空气");
+        if (!body.has("expectedBlockId") || !blockId.equals(body.get("expectedBlockId").getAsString())) throw new IllegalStateException("目标方块已变化，请重新扫描");
+        if (treeHarvest && !hasTreeCanopy(pos, new HashMap<>())) throw new IllegalStateException("目标方块已变化，无法确认活树树冠");
+        if (naturalLeaf && !isNaturalLeaf(state)) throw new IllegalStateException("目标方块已变化，不再是天然树叶");
+        if (oreOpening && !safeOreOpening(pos, client.player.position())) throw new IllegalStateException("开路方块已不符合安全条件");
+        if (state.getDestroySpeed(client.level, pos) < 0) throw new IllegalStateException("目标方块不可破坏");
+        if (pos.getY() < client.player.getY() && Math.abs(pos.getX() + 0.5 - client.player.getX()) < 1
+            && Math.abs(pos.getZ() + 0.5 - client.player.getZ()) < 1) throw new IllegalStateException("禁止挖掘脚下支撑方块");
+        BlockHitResult hit = visibleHit(pos);
+        if (pillar == null && hit == null && !allowThroughWallMining) throw new IllegalStateException("目标方块被遮挡");
+        int chosen = bestBreakSlot(pos, state);
+        prepareActionInventory(false);
         equipAtomicSlot(chosen);
         atomicTask = new AtomicTask("break", pos, blockId, client.level);
+        atomicTask.pillar = pillar;
+        atomicTask.naturalLeaf = naturalLeaf;
+        atomicTask.treeHarvest = treeHarvest;
+        atomicTask.safeOreOpening = oreOpening;
+        atomicTask.allowThroughWallMining = allowThroughWallMining;
         atomicTask.selectedItem = inventoryItemJson(client.player.getInventory().getSelectedSlot());
         scheduleAtomic();
         return atomicStatusResponse();
@@ -1549,11 +2085,117 @@ public final class MinecraftAiClient implements ClientModInitializer {
     }
 
     private void requireInteractionReach(BlockPos pos) {
-        if (client.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) > 4.5 * 4.5) throw new IllegalStateException("方块超出 4.5 格交互距离");
+        if (!withinInteractionReach(pos)) throw new IllegalStateException("方块超出 4.5 格交互距离");
+    }
+
+    private static boolean readThroughWallMining(JsonObject body) {
+        if (!body.has("allowThroughWallMining")) return false;
+        var value = body.get("allowThroughWallMining");
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("穿墙挖掘开关必须是布尔值");
+        }
+        return value.getAsBoolean();
+    }
+
+    private boolean withinInteractionReach(BlockPos pos) {
+        return client.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) <= 4.5 * 4.5;
+    }
+
+    private static boolean isNaturalLeaf(BlockState state) {
+        return state.is(BlockTags.LEAVES) && state.hasProperty(BlockStateProperties.PERSISTENT)
+            && !state.getValue(BlockStateProperties.PERSISTENT);
+    }
+
+    private static boolean treeFlag(JsonObject body, String name) {
+        var value = body.get(name);
+        if (value == null) return false;
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) throw new IllegalArgumentException(name + " 必须是布尔值");
+        return value.getAsBoolean();
+    }
+
+    private boolean uprightTreeLog(BlockPos pos, BlockState species) {
+        if (!client.level.isLoaded(pos)) return false;
+        var state = client.level.getBlockState(pos);
+        return state.is(species.getBlock()) && state.hasProperty(BlockStateProperties.AXIS)
+            && state.getValue(BlockStateProperties.AXIS) == Direction.Axis.Y;
+    }
+
+    private boolean hasTreeCanopy(BlockPos pos, Map<BlockPos, Boolean> cache) {
+        if (cache.containsKey(pos)) return cache.get(pos);
+        var species = client.level.getBlockState(pos);
+        String id = species.getBlock().builtInRegistryHolder().getRegisteredName();
+        if (!species.is(BlockTags.LOGS) || !id.endsWith("_log") || !uprightTreeLog(pos, species)) return false;
+        BlockPos base = pos;
+        for (int step = 0; step < 32 && uprightTreeLog(base.below(), species); step++) base = base.below();
+        BlockPos top = pos;
+        for (int step = 0; step < 32 && uprightTreeLog(top.above(), species); step++) top = top.above();
+        var root = base.below();
+        boolean rooted = client.level.isLoaded(root) && client.level.getBlockState(root).is(BlockTags.DIRT);
+        if (!rooted && id.equals("minecraft:mangrove_log") && client.level.isLoaded(root)) {
+            String ground = client.level.getBlockState(root).getBlock().builtInRegistryHolder().getRegisteredName();
+            rooted = Set.of("minecraft:mud", "minecraft:mangrove_roots", "minecraft:muddy_mangrove_roots").contains(ground);
+        }
+        boolean structural = false;
+        for (int y = base.getY(); rooted && y <= top.getY() && !structural; y++) {
+            var trunk = new BlockPos(base.getX(), y, base.getZ());
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                var neighbor = trunk.relative(side);
+                if (!client.level.isLoaded(neighbor) || client.level.getBlockState(neighbor).is(BlockTags.PLANKS)) {
+                    structural = true;
+                    break;
+                }
+            }
+        }
+        boolean qualifies = rooted && !structural && naturalCanopyNear(top, id);
+        for (int y = base.getY(); y <= top.getY(); y++) cache.put(new BlockPos(base.getX(), y, base.getZ()), qualifies);
+        return qualifies;
+    }
+
+    private boolean naturalCanopyNear(BlockPos top, String logId) {
+        String leaves = logId.substring(0, logId.length() - 4) + "_leaves";
+        int matches = 0;
+        for (int height = 0; height <= 4; height++) {
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+                if (Math.abs(dx) + Math.abs(dz) > 3) continue;
+                BlockPos pos = top.offset(dx, height, dz);
+                if (!client.level.isLoaded(pos)) continue;
+                var state = client.level.getBlockState(pos);
+                if (!isNaturalLeaf(state)) continue;
+                String id = state.getBlock().builtInRegistryHolder().getRegisteredName();
+                if ((id.equals(leaves) || (logId.equals("minecraft:oak_log")
+                        && (id.equals("minecraft:azalea_leaves") || id.equals("minecraft:flowering_azalea_leaves")))) && ++matches >= 2) return true;
+            }
+        }
+        return false;
+    }
+
+    private BlockPos leafObstruction(BlockPos target) {
+        Vec3 eye = client.player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(target);
+        for (Direction direction : Direction.values()) {
+            Vec3 aim = center.add(direction.getStepX() * 0.499, direction.getStepY() * 0.499, direction.getStepZ() * 0.499);
+            var firstHit = client.level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
+            if (firstHit.getType() != HitResult.Type.BLOCK) continue;
+            BlockPos leaf = firstHit.getBlockPos();
+            if (!client.level.isLoaded(leaf) || !isNaturalLeaf(client.level.getBlockState(leaf)) || !withinInteractionReach(leaf)) continue;
+            var throughLeaves = client.level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player) {
+                @Override
+                public VoxelShape getBlockShape(BlockState state, BlockGetter world, BlockPos pos) {
+                    return isNaturalLeaf(state) ? Shapes.empty() : super.getBlockShape(state, world, pos);
+                }
+            });
+            if (throughLeaves.getType() == HitResult.Type.BLOCK && throughLeaves.getBlockPos().equals(target) && visibleHit(leaf) != null) {
+                return leaf;
+            }
+        }
+        return null;
     }
 
     private BlockHitResult visibleHit(BlockPos pos) {
-        Vec3 eye = client.player.getEyePosition();
+        return visibleHit(pos, client.player.getEyePosition());
+    }
+
+    private BlockHitResult visibleHit(BlockPos pos, Vec3 eye) {
         Vec3 center = Vec3.atCenterOf(pos);
         // Test exposed faces; a center-only ray incorrectly rejects partially exposed blocks.
         for (Direction direction : Direction.values()) {
@@ -1598,10 +2240,15 @@ public final class MinecraftAiClient implements ClientModInitializer {
         AtomicTask task = atomicTask;
         if (task == null || !task.active) return;
         try {
+            if (client.level != task.level) throw new IllegalStateException("世界已切换");
             requireAtomicSafety();
-            if (client.level != task.level || client.isPaused() || client.gui.screen() != null) throw new IllegalStateException("世界已切换或游戏界面打开");
+            prepareActionInventory(false);
+            if (task.pillar != null && task.pillar.phase != PillarAssist.Phase.WORK) {
+                tickPillar(task);
+                return;
+            }
             requireInteractionReach(task.position);
-            long elapsed = System.currentTimeMillis() - task.startedAt;
+            long elapsed = System.currentTimeMillis() - task.actionStartedAt;
             if (elapsed > 20_000) { finishAtomic("timeout", "方块操作超时"); return; }
             var state = client.level.getBlockState(task.position);
             String current = state.getBlock().builtInRegistryHolder().getRegisteredName();
@@ -1622,40 +2269,204 @@ public final class MinecraftAiClient implements ClientModInitializer {
                 else if (!task.sent && elapsed >= 350) {
                     if (!current.equals(task.before)) throw new IllegalStateException("放置目标已变化");
                     if (!client.player.getMainHandItem().getItem().builtInRegistryHolder().getRegisteredName().equals(task.itemId)) throw new IllegalStateException("手持物品已变化");
-                    BlockPos support = task.position.relative(task.face.getOpposite());
-                    Vec3 faceCenter = Vec3.atCenterOf(support).add(task.face.getStepX() * 0.5, task.face.getStepY() * 0.5, task.face.getStepZ() * 0.5);
-                    // End the visibility ray slightly inside the support shape. At the
-                    // exact face plane Minecraft may classify the endpoint as a miss.
-                    Vec3 rayEnd = Vec3.atCenterOf(support).add(task.face.getStepX() * 0.499, task.face.getStepY() * 0.499, task.face.getStepZ() * 0.499);
-                    var hit = client.level.clip(new net.minecraft.world.level.ClipContext(client.player.getEyePosition(), rayEnd,
-                        net.minecraft.world.level.ClipContext.Block.OUTLINE, net.minecraft.world.level.ClipContext.Fluid.NONE, client.player));
-                    if (hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || !hit.getBlockPos().equals(support) || hit.getDirection() != task.face) throw new IllegalStateException("放置面被遮挡");
+                    var hit = placementHit(task.position, task.face, client.player.getEyePosition());
+                    if (hit == null) throw new IllegalStateException("放置面被遮挡");
                     if (!client.level.getBlockState(task.position).canBeReplaced()) throw new IllegalStateException("目标不可替换");
+                    if (client.player.getBoundingBox().intersects(new AABB(task.position))) throw new IllegalStateException("禁止在玩家身体内放置方块");
                     orientForDesiredState(task);
-                    var interaction = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, new BlockHitResult(faceCenter, task.face, support, false));
+                    var interaction = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
                     task.sent = true;
                     if (!interaction.consumesAction()) finishAtomic("error", "游戏拒绝放置方块");
                 }
                 return;
             }
             task.changedAt = 0;
+            if (task.safeOreOpening && !safeOreOpening(task.position, client.player.position())) {
+                throw new IllegalStateException("开路方块已不符合安全条件");
+            }
+            if (task.naturalLeaf && !isNaturalLeaf(state)) {
+                finishAtomic("cancelled", "目标方块已变化，不再是天然树叶");
+                return;
+            }
+            if (task.treeHarvest && !hasTreeCanopy(task.position, new HashMap<>())) {
+                finishAtomic("cancelled", "目标方块已变化，无法确认活树树冠");
+                return;
+            }
             if (elapsed < 350) return;
             var held = client.player.getMainHandItem();
             if (held.isBroken() || !held.canDestroyBlock(state, client.level, task.position, client.player)
                 || (state.requiresCorrectToolForDrops() && !held.isCorrectToolForDrops(state))) throw new IllegalStateException("工具已变化或损坏");
             BlockHitResult hit = visibleHit(task.position);
-            if (hit == null) throw new IllegalStateException("挖掘目标被遮挡");
-            if (!task.sent) client.gameMode.startDestroyBlock(task.position, hit.getDirection());
-            else client.gameMode.continueDestroyBlock(task.position, hit.getDirection());
+            Direction face;
+            if (hit == null) {
+                if (!task.allowThroughWallMining) throw new IllegalStateException("挖掘目标被遮挡");
+                Vec3 towardPlayer = client.player.getEyePosition().subtract(Vec3.atCenterOf(task.position));
+                face = Direction.getApproximateNearest((float) towardPlayer.x, (float) towardPlayer.y, (float) towardPlayer.z);
+            } else {
+                face = hit.getDirection();
+            }
+            if (!task.sent) client.gameMode.startDestroyBlock(task.position, face);
+            else client.gameMode.continueDestroyBlock(task.position, face);
             task.sent = true;
             client.player.swing(InteractionHand.MAIN_HAND);
-        } catch (Throwable failure) { finishAtomic("safety_stop", failure.getMessage()); }
+        } catch (Throwable failure) {
+            if (task.pillar != null && task.pillar.cleaning()) settleAtomic("safety_stop", failure.getMessage());
+            else finishAtomic("safety_stop", failure.getMessage());
+        }
+    }
+
+    private void tickPillar(AtomicTask task) {
+        var pillar = task.pillar;
+        var player = client.player;
+        long now = System.currentTimeMillis();
+        if (!centeredOnPillar(pillar.base)) throw new IllegalStateException("玩家已离开垫高位置");
+        if (now - task.startedAt > PillarAssist.ACTION_TIMEOUT_MS) {
+            if (pillar.cleaning()) settleAtomic("timeout", "垫高回收超时");
+            else finishAtomic("timeout", "垫高操作超时");
+            return;
+        }
+        if (pillar.phaseAt != 0 && now - pillar.phaseAt > PillarAssist.STEP_TIMEOUT_MS) {
+            if (pillar.cleaning()) settleAtomic("timeout", "未能确认垫块回收或落地");
+            else if (pillar.pending != null) settleAtomic("timeout", "未能确认临时方块和落点");
+            else finishAtomic("timeout", "垫高未能完成跳跃");
+            return;
+        }
+        switch (pillar.phase) {
+            case READY -> {
+                BlockPos next = pillar.nextBlock();
+                var lastPlaced = pillar.placed.peek();
+                if (!player.onGround() || Math.abs(player.getY() - next.getY()) > 0.08
+                        || !fullPillarSupport(next.below()) || !pillarAir(next) || !pillarAir(next.above()) || !pillarAir(next.above(2))
+                        || lastPlaced != null && !client.level.getBlockState(lastPlaced.position()).equals(lastPlaced.state())) {
+                    throw new IllegalStateException("垫高位置已不安全");
+                }
+                selectPlaceableItem(pillar.material);
+                player.setSprinting(false);
+                player.jumpFromGround();
+                pillar.phase(PillarAssist.Phase.JUMPING, now);
+                task.state = "pillaring";
+                task.message = "正在跳放临时垫块";
+            }
+            case JUMPING -> {
+                BlockPos next = pillar.nextBlock();
+                if (player.getY() > next.getY() + 1.01 && !player.getBoundingBox().intersects(new AABB(next))) {
+                    if (!pillarAir(next) || !fullPillarSupport(next.below())) throw new IllegalStateException("垫块位置已变化");
+                    if (!pillar.material.equals(player.getMainHandItem().getItem().builtInRegistryHolder().getRegisteredName())) {
+                        throw new IllegalStateException("手持的垫脚材料已变化");
+                    }
+                    var hit = placementHit(next, Direction.UP, player.getEyePosition());
+                    if (hit == null) throw new IllegalStateException("垫脚支撑面被遮挡");
+                    if (!client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit).consumesAction()) {
+                        throw new IllegalStateException("游戏拒绝放置垫块");
+                    }
+                    player.swing(InteractionHand.MAIN_HAND);
+                    pillar.pending = next;
+                    pillar.phase(PillarAssist.Phase.LANDED, now);
+                } else if (now - pillar.phaseAt > 300 && player.onGround()) {
+                    throw new IllegalStateException("未能跳到足够高度");
+                }
+            }
+            case LANDED -> {
+                BlockPos pending = pillar.pending;
+                if (!client.level.isLoaded(pending)) throw new IllegalStateException("待确认垫块所在区块已卸载");
+                var state = client.level.getBlockState(pending);
+                if (now - pillar.phaseAt < 350 || !player.onGround()) return;
+                if (!pillar.material.equals(state.getBlock().builtInRegistryHolder().getRegisteredName())
+                        || Math.abs(player.getY() - pending.getY() - 1) > 0.08) {
+                    if (!state.isAir()) {
+                        settleAtomic("safety_stop", "未能确认垫块属于本次任务");
+                        return;
+                    }
+                    pillar.pending = null;
+                    throw new IllegalStateException("未确认成功放置垫块");
+                }
+                pillar.placed.push(new PillarAssist.Placed(pending, state));
+                pillar.pending = null;
+                if (pillar.cleaning()) {
+                    pillar.phase(PillarAssist.Phase.REMOVE, now);
+                } else if (pillar.placed.size() < pillar.height) {
+                    pillar.phase(PillarAssist.Phase.READY, now);
+                } else {
+                    if (!client.level.isLoaded(task.position) || !client.level.getBlockState(task.position).getBlock()
+                            .builtInRegistryHolder().getRegisteredName().equals(task.before)) throw new IllegalStateException("高处目标方块已变化");
+                    if (task.kind.equals("break")) equipAtomicSlot(bestBreakSlot(task.position, client.level.getBlockState(task.position)));
+                    else selectPlaceableItem(task.itemId);
+                    task.selectedItem = inventoryItemJson(player.getInventory().getSelectedSlot());
+                    pillar.phase(PillarAssist.Phase.WORK, now);
+                    task.actionStartedAt = now;
+                    task.state = "running";
+                    task.message = "正在处理高处目标方块";
+                }
+            }
+            case REMOVE -> {
+                var placed = pillar.placed.peek();
+                if (placed == null) {
+                    settleAtomic(pillar.terminalState, pillar.terminalMessage);
+                    return;
+                }
+                BlockPos pos = placed.position();
+                if (!client.level.isLoaded(pos) || !fullPillarSupport(pos.below())) throw new IllegalStateException("下一层落点不安全");
+                if (pillar.removing && pillarAir(pos)) {
+                    pillar.removing = false;
+                    pillar.phase(PillarAssist.Phase.DESCEND, now);
+                    return;
+                }
+                if (!player.onGround()) return;
+                if (Math.abs(player.getY() - pos.getY() - 1) > 0.08) throw new IllegalStateException("回收位置或下一层落点不安全");
+                if (!client.level.getBlockState(pos).equals(placed.state())) throw new IllegalStateException("垫块已变化，停止回收");
+                var hit = visibleHit(pos);
+                if (hit == null) throw new IllegalStateException("垫块不可见，停止回收");
+                if (!pillar.removing) {
+                    equipAtomicSlot(bestBreakSlot(pos, placed.state()));
+                    client.gameMode.startDestroyBlock(pos, hit.getDirection());
+                    pillar.removing = true;
+                } else {
+                    client.gameMode.continueDestroyBlock(pos, hit.getDirection());
+                }
+                player.swing(InteractionHand.MAIN_HAND);
+                if (pillarAir(pos)) {
+                    pillar.removing = false;
+                    pillar.phase(PillarAssist.Phase.DESCEND, now);
+                }
+            }
+            case DESCEND -> {
+                BlockPos pos = pillar.placed.peek().position();
+                if (!pillarAir(pos) || !fullPillarSupport(pos.below())) throw new IllegalStateException("垫块回收后落点已变化");
+                if (now - pillar.phaseAt >= 350 && player.onGround() && Math.abs(player.getY() - pos.getY()) <= 0.08) {
+                    pillar.placed.pop();
+                    pillar.phase(PillarAssist.Phase.REMOVE, now);
+                }
+            }
+            case WORK -> throw new IllegalStateException("垫高状态无效");
+        }
     }
 
     private void finishAtomic(String state, String message) {
         if (atomicTask == null || !atomicTask.active) return;
+        var pillar = atomicTask.pillar;
+        if (pillar != null) {
+            if (pillar.cleaning()) return;
+            if (!pillar.placed.isEmpty() || pillar.pending != null) {
+                if (client.gameMode != null) client.gameMode.stopDestroyBlock();
+                pillar.targetChanged = state.equals("completed");
+                pillar.terminalState = state;
+                pillar.terminalMessage = message;
+                if (pillar.pending == null) pillar.phase(PillarAssist.Phase.REMOVE, System.currentTimeMillis());
+                atomicTask.state = "recovering_scaffold";
+                atomicTask.message = "正在逐层回收临时垫块";
+                return;
+            }
+        }
+        settleAtomic(state, message);
+    }
+
+    private void settleAtomic(String state, String message) {
         atomicTask.active = false;
         atomicTask.state = state;
+        var pillar = atomicTask.pillar;
+        if (pillar != null && (!pillar.placed.isEmpty() || pillar.pending != null)) {
+            message = (message == null ? "操作未完成" : message) + "；有临时垫块尚未确认回收";
+        }
         atomicTask.message = message;
         if (client.gameMode != null) client.gameMode.stopDestroyBlock();
         if (atomicTicker != null) { atomicTicker.cancel(false); atomicTicker = null; }
@@ -1753,19 +2564,22 @@ public final class MinecraftAiClient implements ClientModInitializer {
         validateAtomicBody(body, Set.of("x", "y", "z", "dimension", "itemId", "face", "desiredState"), Set.of("x", "y", "z", "dimension", "itemId"));
         requireDimension(body);
         BlockPos target = requestBlockPosition(body);
-        requireInteractionReach(target);
         if (!client.level.isLoaded(target)) throw new IllegalStateException("目标区块尚未加载");
         Direction face = parseDirection(body);
         BlockPos support = target.relative(face.getOpposite());
         if (!client.level.getBlockState(target).canBeReplaced()) throw new IllegalStateException("目标位置已有不可替换方块");
         if (client.level.getBlockState(support).isAir()) throw new IllegalStateException("放置面没有相邻支撑方块");
         String requestedId = body.has("itemId") ? body.get("itemId").getAsString().trim().toLowerCase(Locale.ROOT) : null;
+        PillarAssist pillar = planPillar(target, face, requestedId);
+        if (pillar == null) requireInteractionReach(target);
+        prepareActionInventory(false);
         int slot = selectPlaceableItem(requestedId);
         String itemId = client.player.getInventory().getItem(slot).getItem().builtInRegistryHolder().getRegisteredName();
         var blockItem = (net.minecraft.world.item.BlockItem) client.player.getMainHandItem().getItem();
         if (FOLLOW_HAZARDS.contains(blockItem.getBlock().builtInRegistryHolder().getRegisteredName())) throw new IllegalStateException("禁止自动放置危险方块");
         if (client.player.getBoundingBox().intersects(new AABB(target))) throw new IllegalStateException("禁止在玩家身体内放置方块");
         atomicTask = new AtomicTask("place", target, client.level.getBlockState(target).getBlock().builtInRegistryHolder().getRegisteredName(), client.level);
+        atomicTask.pillar = pillar;
         atomicTask.face = face;
         atomicTask.itemId = itemId;
         atomicTask.expected = blockItem.getBlock().builtInRegistryHolder().getRegisteredName();
@@ -1793,7 +2607,9 @@ public final class MinecraftAiClient implements ClientModInitializer {
             BlockPos pos = requestBlockPosition(body);
             requireBlockDistance(pos, 32);
             if (!client.level.isLoaded(pos)) throw new IllegalStateException("目标区块尚未加载");
-            moveTask = new MoveTask(pos, numberField(body, "distance", 0.5, 3, 1), client.level, client.player.position());
+            double distance = numberField(body, "distance", 0.5, 3, 1);
+            prepareActionInventory(false);
+            moveTask = new MoveTask(pos, distance, client.level, client.player.position());
             AtomicBoolean pending = new AtomicBoolean();
             MoveTask scheduled = moveTask;
             if (moveTicker != null) moveTicker.cancel(false);
@@ -1812,8 +2628,8 @@ public final class MinecraftAiClient implements ClientModInitializer {
         MoveTask task = moveTask;
         if (task == null || !task.active) return;
         try {
+            if (client.level != task.level) throw new IllegalStateException("世界已切换");
             requireAtomicSafety();
-            if (client.level != task.level || client.isPaused() || client.gui.screen() != null) throw new IllegalStateException("世界已切换或游戏界面打开");
             String unsafe = followSafetyReason();
             if (unsafe != null) throw new IllegalStateException(unsafe);
             if (System.currentTimeMillis() - task.startedAt > 60_000) { finishMove("timeout", "移动超过 60 秒"); return; }
@@ -1822,6 +2638,20 @@ public final class MinecraftAiClient implements ClientModInitializer {
             if (grounded && FollowPathfinder.withinFollowDistance(client.player.getX(), client.player.getY(), client.player.getZ(), x, y, z, task.distance)) {
                 finishMove("completed", "已到达目标附近"); return;
             }
+            if (client.gui.screen() instanceof ChatScreen) {
+                releaseMoveInput();
+                task.state = "paused";
+                task.message = "等待关闭聊天框后继续移动";
+                task.waypoints.clear();
+                task.nextRepathAt = task.noPathSince = 0;
+                task.stalledTicks = 0;
+                return;
+            }
+            if ("paused".equals(task.state)) {
+                task.state = "pathfinding";
+                task.message = "正在寻找安全路线";
+            }
+            prepareActionInventory(true);
             if (task.state.equals("moving") && client.player.position().distanceToSqr(task.lastPosition) < 0.0025) task.stalledTicks++;
             else task.stalledTicks = 0;
             task.lastPosition = client.player.position();
@@ -1903,7 +2733,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
                     }
                     if (client.player.isSpectator() || !client.player.isAlive() || client.player.getHealth() <= 6
                         || client.player.getFoodData().getFoodLevel() <= 6 || client.player.isInLava()) throw new IllegalStateException("玩家状态不适合开始挖矿");
-                    requireMiningInventoryAccess();
+                    prepareActionInventory(false);
                     MiningTask nextTask = new MiningTask(plan);
                     nextTask.inventorySnapshot = inventoryResponse();
                     if (!equipMiningPickaxe(nextTask, null, null)) throw new IllegalStateException("背包中没有可用的镐，无法开始自动挖矿");
@@ -2008,7 +2838,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
             stopMiningTicker();
             return;
         }
-        try { requireMiningInventoryAccess(); }
+        try { prepareActionInventory(false); }
         catch (IllegalStateException failure) {
             task.finish("safety_stop", failure.getMessage()); stopMiningTicker(); return;
         }
@@ -2044,6 +2874,12 @@ public final class MinecraftAiClient implements ClientModInitializer {
         task.currentTarget = target;
         double distance = Math.sqrt(client.player.distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5));
         if (distance > 4.0) {
+            try { prepareActionInventory(true); }
+            catch (IllegalStateException failure) {
+                task.finish("safety_stop", failure.getMessage());
+                stopMiningTicker();
+                return;
+            }
             moveTowardTarget(task, target, distance);
             return;
         }
@@ -2087,13 +2923,30 @@ public final class MinecraftAiClient implements ClientModInitializer {
         client.options.keyUp.setDown(miningTask.forwardWasDown);
     }
 
-    private void requireMiningInventoryAccess() {
-        if (client.player.containerMenu != client.player.inventoryMenu || client.gui.screen() != null) throw new IllegalStateException("请关闭容器或游戏界面后再挖矿");
-        if (!client.player.inventoryMenu.getCarried().isEmpty()) throw new IllegalStateException("鼠标上仍有物品，请先放回背包");
+    private void prepareActionInventory(boolean needsMovement) {
+        if (client.isPaused()) throw new IllegalStateException("游戏已暂停，请恢复游戏后继续操作");
+        var player = client.player;
+        if (!player.containerMenu.getCarried().isEmpty() || !player.inventoryMenu.getCarried().isEmpty()) {
+            throw new IllegalStateException("鼠标上仍有物品，请先放回背包");
+        }
+        var screen = client.gui.screen();
+        if (!needsMovement && player.containerMenu == player.inventoryMenu
+                && (screen instanceof InventoryScreen || screen instanceof ChatScreen)) {
+            return;
+        }
+        if ((screen instanceof AbstractContainerScreen<?> || screen instanceof PauseScreen) && screen.shouldCloseOnEsc()) {
+            screen.onClose();
+        }
+        var remainingScreen = client.gui.screen();
+        if (remainingScreen != null) {
+            throw new IllegalStateException("请关闭 " + remainingScreen.getClass().getSimpleName() + " 后继续操作");
+        }
+        if (player.containerMenu != player.inventoryMenu) {
+            throw new IllegalStateException("容器尚未关闭，请退出容器后继续操作");
+        }
     }
 
     private boolean equipMiningPickaxe(MiningTask task, net.minecraft.world.level.block.state.BlockState targetState, BlockPos target) {
-        requireMiningInventoryAccess();
         var inventory = client.player.getInventory();
         List<MiningToolSelector.Tool> tools = new ArrayList<>();
         for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
@@ -2155,6 +3008,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
                     if (!isTargetBlock(task.plan.targetBlocks, id)) continue;
                     double distance = client.player.distanceToSqr(candidate.getX() + 0.5, candidate.getY() + 0.5, candidate.getZ() + 0.5);
                     if (distance > 25.0 || distance >= bestDistance) continue;
+                    if (!task.plan.allowThroughWallMining && visibleHit(candidate) == null) continue;
                     best = candidate;
                     bestDistance = distance;
                 }
@@ -2226,7 +3080,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         double maxMinutes = numberField(body, "maxMinutes", 0.01, 30.0, 10.0);
         int maxBlocks = integerField(body, "maxBlocks", 1, 512, 256);
         boolean returnWhenFull = body.has("returnWhenFull") && body.get("returnWhenFull").getAsBoolean();
-        return new MiningPlan(strategy, targets, quantity, maxMinutes, maxBlocks, returnWhenFull);
+        return new MiningPlan(strategy, targets, quantity, maxMinutes, maxBlocks, returnWhenFull, readThroughWallMining(body));
     }
 
     private int integerField(JsonObject body, String name, int min, int max, int fallback) {
@@ -2286,7 +3140,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
     }
 
     private String safeTitle() {
-        return "Minecraft 26.2 · " + instanceId;
+        return "Minecraft 26.2 · " + client.getUser().getName() + " · " + instanceId;
     }
 
     private record FollowPlan(UUID targetUuid, String targetName, double followDistance, double maxMinutes, boolean ignoreSafety) {}
@@ -2298,8 +3152,14 @@ public final class MinecraftAiClient implements ClientModInitializer {
         final String before;
         final net.minecraft.client.multiplayer.ClientLevel level;
         final long startedAt = System.currentTimeMillis();
+        long actionStartedAt = startedAt;
+        PillarAssist pillar;
         boolean active = true;
         boolean sent;
+        boolean naturalLeaf;
+        boolean treeHarvest;
+        boolean safeOreOpening;
+        boolean allowThroughWallMining;
         long changedAt;
         String state = "running";
         String message = "正在执行方块操作";
@@ -2319,7 +3179,15 @@ public final class MinecraftAiClient implements ClientModInitializer {
             json.addProperty("state", state); json.addProperty("message", message);
             json.addProperty("beforeBlockId", before); json.addProperty("expectedBlockId", expected);
             if (desiredState != null) json.addProperty("desiredState", desiredState);
-            json.addProperty("changed", state.equals("completed"));
+            json.addProperty("changed", state.equals("completed") || pillar != null && pillar.targetChanged);
+            if (pillar != null) {
+                json.addProperty("assisted", true);
+                json.addProperty("temporaryBlockId", pillar.material);
+                JsonArray remaining = new JsonArray();
+                for (var block : pillar.placed) remaining.add(MiningTask.blockPositionJson(block.position()));
+                if (pillar.pending != null) remaining.add(MiningTask.blockPositionJson(pillar.pending));
+                json.add("remainingPillarBlocks", remaining);
+            }
             json.addProperty("verification", "client_snapshot");
             if (selectedItem != null) json.add("selectedTool", selectedItem);
             json.addProperty("startedAt", startedAt); json.add("position", MiningTask.blockPositionJson(position));
@@ -2396,6 +3264,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         private final FollowPlan plan;
         private final UUID targetUuid;
         private final String targetName;
+        private BlockPos destination;
         private final net.minecraft.client.multiplayer.ClientLevel level;
         private final long startedAt = System.currentTimeMillis();
         private String state = "following";
@@ -2441,7 +3310,7 @@ public final class MinecraftAiClient implements ClientModInitializer {
         }
     }
 
-    private record MiningPlan(String strategy, Set<String> targetBlocks, int quantity, double maxMinutes, int maxBlocks, boolean returnWhenFull) {}
+    private record MiningPlan(String strategy, Set<String> targetBlocks, int quantity, double maxMinutes, int maxBlocks, boolean returnWhenFull, boolean allowThroughWallMining) {}
 
     private static final class MiningTask {
         private final MiningPlan plan;

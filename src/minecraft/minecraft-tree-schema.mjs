@@ -1,6 +1,7 @@
 ﻿export const TREE_SCHEMA = {
   type: "object",
   properties: {
+    itemId: { type: "string", pattern: "^minecraft:[a-z_]+$" },
     quantity: { type: "integer", minimum: 1, maximum: 256 },
     maxMinutes: { type: "number", exclusiveMinimum: 0, maximum: 15 },
     maxBlocks: { type: "integer", minimum: 1, maximum: 512 },
@@ -27,6 +28,7 @@ export const TREE_LEAVES = Object.freeze([
   "minecraft:oak_leaves", "minecraft:spruce_leaves", "minecraft:birch_leaves",
   "minecraft:jungle_leaves", "minecraft:acacia_leaves", "minecraft:dark_oak_leaves",
   "minecraft:mangrove_leaves", "minecraft:cherry_leaves", "minecraft:pale_oak_leaves",
+  "minecraft:azalea_leaves", "minecraft:flowering_azalea_leaves",
 ]);
 
 export const TREE_DROPS = Object.freeze([

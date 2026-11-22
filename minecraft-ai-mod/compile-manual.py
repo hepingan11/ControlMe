@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+from zipfile import ZipFile
 
 
 PROJECT = Path(__file__).resolve().parent
@@ -28,7 +29,15 @@ def quote(value: str) -> str:
 
 game_jar = find_game_jar()
 libraries = list((game_jar.parent.parent.parent / "libraries").rglob("*.jar"))
-classpath = ";".join(str(path) for path in [game_jar, *libraries])
+fabric_api = next(iter(sorted((game_jar.parent / "mods").glob("fabric-api-*.jar"))), None)
+if fabric_api is None:
+    raise SystemExit("Fabric API was not found in the Minecraft 26.2 mods directory")
+with ZipFile(fabric_api) as archive:
+    rendering_name = next((entry for entry in archive.namelist() if entry.startswith("META-INF/jars/fabric-rendering-v1-") and entry.endswith(".jar")), None)
+    if rendering_name is None:
+        raise SystemExit("The installed Fabric API does not contain fabric-rendering-v1")
+    rendering_jar = Path(archive.extract(rendering_name, PROJECT / "build-manual" / "dependencies"))
+classpath = ";".join(str(path) for path in [game_jar, rendering_jar, *libraries])
 OUTPUT.mkdir(parents=True, exist_ok=True)
 ARGS.parent.mkdir(parents=True, exist_ok=True)
 ARGS.write_text(

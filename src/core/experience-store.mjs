@@ -181,6 +181,20 @@ export class ExperienceStore {
     return publicExperience(entry);
   }
 
+  async removeMany(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) throw new Error("请选择要删除的经验");
+    if (ids.length > MAX_EXPERIENCES) throw new Error(`一次最多删除 ${MAX_EXPERIENCES} 条经验`);
+    const normalizedIds = [...new Set(ids.map((id) => String(id || "").trim()))].filter(Boolean);
+    if (normalizedIds.length !== ids.length) throw new Error("经验 ID 无效");
+    const selected = new Set(normalizedIds);
+    const missing = normalizedIds.find((id) => !this.entries.some((entry) => entry.id === id));
+    if (missing) throw new Error("经验不存在");
+    const removed = this.entries.filter((entry) => selected.has(entry.id)).map(publicExperience);
+    this.entries = this.entries.filter((entry) => !selected.has(entry.id));
+    await this.persist();
+    return removed;
+  }
+
   search(query, limit = 5) {
     const normalized = normalizeQuery(query);
     if (!normalized) return [];

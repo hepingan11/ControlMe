@@ -1,0 +1,26 @@
+<section class="panel"><div class="panel-header"><div><p class="panel-kicker">AUTO REPLY</p><h3>自动回复状态</h3></div><a class="outline-button" href="/settings" data-route>配置自动回复</a></div><div class="workspace-summary" id="automationSummary">等待同步</div></section>
+
+<section class="panel settings-panel" id="miningPanel">
+          <div class="panel-header"><div><p class="panel-kicker">MINING TASK</p><h3>第一阶段有限挖矿</h3></div><span class="automation-state" id="miningState">空闲</span></div>
+          <form class="settings-form" id="miningForm">
+            <div class="form-grid">
+              <label><span>挖矿模式</span><select id="miningStrategy"><option value="ore">目标矿石</option><option value="nearby">附近目标方块</option></select></label>
+              <label><span>目标方块 ID（逗号分隔）</span><input id="miningTargets" value="minecraft:coal_ore,minecraft:iron_ore" maxlength="600" required /></label>
+              <label><span>目标数量</span><input id="miningQuantity" type="number" min="1" max="256" value="8" required /></label>
+              <label><span>最大运行分钟</span><input id="miningMinutes" type="number" min="0.1" max="30" step="0.1" value="2" required /></label>
+              <label><span>最大挖掘方块数</span><input id="miningMaxBlocks" type="number" min="1" max="512" value="32" required /></label>
+              <label class="knowledge-enabled"><input id="miningReturnWhenFull" type="checkbox" /> 背包满时停止</label>
+            </div>
+            <div class="settings-actions"><button class="primary-button" type="submit" id="miningStartButton">开始挖矿</button><button class="outline-button" type="button" id="miningStopButton">停止</button><span id="miningSaveStatus"></span></div>
+          </form>
+          <pre class="automation-monitor" id="miningMonitor">等待任务</pre>
+        </section>
+
+<section class="panel settings-panel" id="followPanel">
+          <div class="panel-header"><div><p class="panel-kicker">FOLLOW TASK</p><h3>跟随行走模式</h3></div><span class="automation-state" id="followState">空闲</span></div>
+          <div class="settings-form">
+            <div class="switch-row"><span><strong>无视周围安全行走</strong><small>允许通过危险方块并接受更大的下落风险；仍会遵守实体碰撞和游戏本身的物理限制。</small></span><button class="outline-button" type="button" id="followSafetyButton">启用</button></div>
+            <div class="settings-actions"><button class="outline-button" type="button" id="followRefreshButton">刷新跟随状态</button><button class="outline-button" type="button" id="followStopButton">停止跟随</button><span id="followSaveStatus"></span></div>
+          </div>
+          <pre class="automation-monitor" id="followMonitor">等待任务</pre>
+        </section>

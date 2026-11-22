@@ -1,0 +1,17 @@
+{
+  "hud.minecraft_ai.controlling": "AI 正在操控当前窗口",
+  "hud.minecraft_ai.waiting": "AI 任务等待中",
+  "hud.minecraft_ai.mining": "正在挖矿",
+  "hud.minecraft_ai.waiting_for_ore": "等待附近的矿石",
+  "hud.minecraft_ai.equipping": "正在切换工具",
+  "hud.minecraft_ai.building": "正在建造",
+  "hud.minecraft_ai.following": "正在跟随",
+  "hud.minecraft_ai.holding": "等待跟随目标移动",
+  "hud.minecraft_ai.paused": "任务已暂停",
+  "hud.minecraft_ai.crafting": "正在合成",
+  "hud.minecraft_ai.moving": "正在移动",
+  "hud.minecraft_ai.pathfinding": "正在寻找路线",
+  "hud.minecraft_ai.destination": "终点  X %s  Y %s  Z %s",
+  "hud.minecraft_ai.breaking": "正在破坏方块",
+  "hud.minecraft_ai.placing": "正在放置方块"
+}

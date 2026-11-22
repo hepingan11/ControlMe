@@ -8,6 +8,24 @@ const LEAVES = new Set(TREE_LEAVES);
 const DROPS = new Set(TREE_DROPS);
 const MAX_SCAN_RADIUS = 64;
 const MAX_SCAN_VERTICAL_RADIUS = 32;
+const MAIN_INVENTORY_SLOTS = 36;
+const MAX_LEAVES_PER_TARGET = 6;
+const MAX_LEAVES_PER_TASK = 64;
+const MAX_LOGS_PER_PICKUP = 8;
+const SUPPORT_REJECTION = /禁止挖掘脚下支撑方块/u;
+const TARGET_OBSCURED = /(?:目标方块|挖掘目标)被遮挡/u;
+const TARGET_UNAVAILABLE = /方块已变化|目标已不存在|目标位置已变化|目标区块尚未加载|目标位置是空气|超出 4\.5 格交互距离/u;
+const STAND_OFFSETS = [[2, 0], [-2, 0], [0, 2], [0, -2]];
+
+export function treeInventoryFull(inventory, itemId) {
+  if (Array.isArray(inventory?.items)) {
+    const main = inventory.items.filter((stack) => Number.isInteger(stack.slot) && stack.slot >= 0 && stack.slot < MAIN_INVENTORY_SLOTS);
+    if (new Set(main.map((stack) => stack.slot)).size === MAIN_INVENTORY_SLOTS) {
+      return !main.some((stack) => (itemId ? stack.itemId === itemId : LOGS.has(stack.itemId)) && stack.count < 64);
+    }
+  }
+  return inventory?.full === true;
+}
 
 function number(value, fallback) { return value === undefined ? fallback : Number(value); }
 
@@ -19,7 +37,8 @@ export function validateTreePlan(raw = {}) {
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 256) throw new Error("quantity 必须是 1 到 256 的整数");
   if (!Number.isFinite(maxMinutes) || maxMinutes <= 0 || maxMinutes > 15) throw new Error("maxMinutes 必须在 0 到 15 分钟之间");
   if (!Number.isInteger(maxBlocks) || maxBlocks < 1 || maxBlocks > 512) throw new Error("maxBlocks 必须是 1 到 512 的整数");
-  return { quantity, maxMinutes, maxBlocks, returnWhenFull: raw.returnWhenFull === true };
+  if (raw.itemId !== undefined && !LOGS.has(raw.itemId)) throw new Error("itemId 必须是支持的原木或菌柄");
+  return { ...(raw.itemId ? { itemId: raw.itemId } : {}), quantity, maxMinutes, maxBlocks, returnWhenFull: raw.returnWhenFull === true };
 }
 
 function positionOf(environment) {
@@ -47,13 +66,20 @@ function countItem(inventory, itemIds) {
 function completedMove(result) { return result?.ok !== false && result?.move?.state === "completed"; }
 function completedBreak(result) { return result?.ok !== false && result?.action?.state === "completed" && result.action.changed === true; }
 
+function belowPlayer(target, position) {
+  return position && target.y < position.y
+    && Math.abs(target.x + 0.5 - position.x) < 1
+    && Math.abs(target.z + 0.5 - position.z) < 1;
+}
+
 function failure(message, category = "tree_chopping", retryable = true, extra = {}) {
   return { ok: false, executionError: message, failure: { failed: true, retryable, score: 0, reason: message, category }, ...extra };
 }
 
 function failureCategory(error) {
   const text = String(error?.message || error || "砍树失败");
-  if (/背包满/u.test(text)) return "inventory_full";
+  if (/背包(?:已)?满/u.test(text)) return "inventory_full";
+  if (/没有安全可通行路线|卡住/u.test(text)) return "stuck";
   if (/安全|岩浆|生命|饥饿|暂停|界面/u.test(text)) return "safety_stop";
   if (/超时/u.test(text)) return "timeout";
   if (/卡住|路线/u.test(text)) return "stuck";
@@ -91,12 +117,16 @@ function nearestCluster(logClusters, origin, consumed) {
   return logClusters
     .map((blocks) => blocks.filter((block) => !consumed.has(key(block))))
     .filter((blocks) => blocks.length)
-    .map((blocks) => ({ blocks, distance: Math.min(...blocks.map((block) => distance(origin, block))) }))
-    .sort((a, b) => a.distance - b.distance)[0] || null;
+    .map((blocks) => ({
+      blocks,
+      distance: Math.min(...blocks.map((block) => distance(origin, block))),
+      ready: blocks.filter((block) => block.visible && block.inReach).length,
+    }))
+    .sort((a, b) => b.ready - a.ready || (a.distance - Math.min(a.blocks.length, 8)) - (b.distance - Math.min(b.blocks.length, 8)))[0] || null;
 }
 
 function sortedTargets(blocks, origin) {
-  return [...blocks].sort((a, b) => Number(a.y) - Number(b.y) || distance(origin, a) - distance(origin, b));
+  return [...blocks].sort((a, b) => b.y - a.y || distance(origin, a) - distance(origin, b));
 }
 
 function abortIfNeeded(signal, shouldCancel) {
@@ -107,7 +137,7 @@ function approachPoint(origin, target, maxDistance = 24) {
   const dx = Number(target.x) - Number(origin.x);
   const dz = Number(target.z) - Number(origin.z);
   const horizontal = Math.hypot(dx, dz);
-  if (horizontal <= maxDistance) return { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z), dimension: target.dimension || origin.dimension };
+  if (horizontal <= maxDistance) return { x: Math.floor(target.x), y: Math.min(target.y, origin.y), z: Math.floor(target.z), dimension: target.dimension || origin.dimension };
   const scale = maxDistance / horizontal;
   return {
     x: Math.floor(Number(origin.x) + dx * scale), y: Math.floor(Number(origin.y)),
@@ -121,19 +151,19 @@ export async function chopTrees(window, rawPlan, {
   taskState = null,
   existingTask = null,
   shouldCancel = null,
+  beforeAction = null,
   onTaskCreated = null,
   onTaskFinished = null,
   onProgress = null,
 } = {}) {
   const plan = validateTreePlan(rawPlan);
   const deadline = Date.now() + plan.maxMinutes * 60_000;
-  const progress = { state: "preparing", scans: 0, moves: 0, blocksBroken: 0, treesFound: 0, treesChopped: 0, collected: 0, scanRadius: MAX_SCAN_RADIUS };
+  const progress = { state: "preparing", scans: 0, moves: 0, blocksBroken: 0, leavesCleared: 0, treesFound: 0, treesChopped: 0, collected: 0, scanRadius: MAX_SCAN_RADIUS };
   const chopped = [];
   const consumed = new Set();
   let current = null;
   let initialInventory = null;
   let task = existingTask;
-  let scan = null;
 
   const update = async (state, extra = {}) => {
     Object.assign(progress, { state, ...extra });
@@ -153,102 +183,219 @@ export async function chopTrees(window, rawPlan, {
 
   try {
     initialInventory = await api.getInventory(window);
-    const logItems = TREE_LOGS;
+    const logItems = plan.itemId ? [plan.itemId] : TREE_LOGS;
+    const wantedLogs = plan.itemId ? new Set(logItems) : LOGS;
     const baseline = countItem(initialInventory, logItems);
     const collected = () => Math.max(0, countItem(current?.inventory, logItems) - baseline);
     const enough = () => collected() >= plan.quantity;
     const timedOut = () => Date.now() >= deadline;
+    const fail = (message, category, retryable = true) => finish(failure(message, category, retryable, {
+      progress: { ...progress, collected: collected() }, taskId: task?.id,
+    }));
     current = { environment: await api.getEnvironment(window), inventory: initialInventory };
 
     const collectDrops = async () => {
       current.environment = await api.getEnvironment(window);
       const drops = (Array.isArray(current.environment?.nearbyEntities) ? current.environment.nearbyEntities : [])
         .filter((entity) => String(entity?.type || "").toLowerCase() === "minecraft:item")
-        .filter((entity) => DROPS.has(String(entity?.itemId || "").toLowerCase()))
+        .filter((entity) => (plan.itemId ? wantedLogs : DROPS).has(String(entity?.itemId || "").toLowerCase()))
         .filter((entity) => ["x", "y", "z"].every((field) => Number.isFinite(Number(entity[field]))))
         .sort((a, b) => Number(a.distance ?? Infinity) - Number(b.distance ?? Infinity));
       for (const drop of drops) {
         abortIfNeeded(signal, shouldCancel);
+        if (timedOut() || enough() || (plan.returnWhenFull && treeInventoryFull(current.inventory, plan.itemId))) break;
+        await beforeAction?.();
         const moved = await api.moveTo(window, { x: Math.floor(Number(drop.x)), y: Math.floor(Number(drop.y)), z: Math.floor(Number(drop.z)), dimension: current.environment.dimension, distance: 1 }, { signal });
         progress.moves += 1;
         if (completedMove(moved)) {
           await delay(300, undefined, { signal });
           current.environment = await api.getEnvironment(window);
+          current.inventory = await api.getInventory(window);
         }
       }
       current.inventory = await api.getInventory(window);
       progress.collected = collected();
     };
 
+    const move = async (point) => {
+      await beforeAction?.();
+      progress.moves += 1;
+      let result;
+      try { result = await api.moveTo(window, point, { signal }); }
+      catch (error) {
+        if (TARGET_UNAVAILABLE.test(error.message)) return false;
+        throw error;
+      }
+      const reason = result?.executionError || result?.move?.message;
+      if (!completedMove(result) && (result?.move?.state === "safety_stop" || failureCategory(reason) === "safety_stop")) {
+        throw new Error(reason || "移动触发安全保护");
+      }
+      if (!completedMove(result)) return false;
+      current.environment = await api.getEnvironment(window);
+      return true;
+    };
+
     const moveNear = async (target) => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         abortIfNeeded(signal, shouldCancel);
+        if (timedOut()) return false;
         const origin = positionOf(current.environment);
         const point = approachPoint(origin, target);
-        const moved = await api.moveTo(window, point, { signal });
-        progress.moves += 1;
-        if (!completedMove(moved)) return false;
-        current.environment = await api.getEnvironment(window);
+        if (!(await move(point))) return false;
         if (distance(positionOf(current.environment), target) <= 4.6) return true;
       }
       return false;
     };
 
-    while (!enough()) {
-      abortIfNeeded(signal, shouldCancel);
-      if (timedOut()) return finish(failure("砍树任务超时", "timeout", true, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
-      if (plan.returnWhenFull && current.inventory?.full === true) return finish(failure("背包已满", "inventory_full", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
-      await update("scanning", { collected: collected() });
-      scan = await api.scanBlocks(window, { blocks: TREE_LOGS, radius: MAX_SCAN_RADIUS, verticalRadius: MAX_SCAN_VERTICAL_RADIUS, maxResults: 256 }, { timeoutMs: 20_000 });
+    const inspectTarget = async (target) => {
+      const verify = await api.scanBlocks(window, { blocks: [target.blockId], radius: 5, verticalRadius: 6, maxResults: 64 }, { treeOnly: true });
       progress.scans += 1;
+      if (verify.dimension && verify.dimension !== (target.dimension || current.environment.dimension)) throw new Error("砍树目标所在维度已变化");
+      return (verify.blocks || []).find((block) => block.x === target.x && block.y === target.y
+        && block.z === target.z && block.blockId === target.blockId && block.treeCandidate === true);
+    };
+
+    const breakBlockAt = async (block, extra = {}, treeHarvest = false) => {
+      await beforeAction?.();
+      abortIfNeeded(signal, shouldCancel);
+      const position = { x: block.x, y: block.y, z: block.z, dimension: block.dimension || current.environment.dimension };
+      try {
+        return await api.breakBlock(window, { ...position, expectedBlockId: block.blockId, ...extra }, { signal, treeHarvest });
+      } catch (error) {
+        if (![SUPPORT_REJECTION, TARGET_OBSCURED, TARGET_UNAVAILABLE].some((pattern) => pattern.test(error.message))) throw error;
+        return { ok: false, executionError: error.message };
+      }
+    };
+
+    const exposeTarget = async (target, attemptedLeaves) => {
+      while (!timedOut()) {
+        abortIfNeeded(signal, shouldCancel);
+        const observed = await inspectTarget(target);
+        if (!observed?.inReach) return false;
+        if (observed.visible) return true;
+        const leaf = observed.leafObstruction;
+        if (!LEAVES.has(leaf?.blockId) || ![leaf.x, leaf.y, leaf.z].every(Number.isInteger)
+            || belowPlayer(leaf, current.environment.position) || distance(leaf, target) > 9
+            || attemptedLeaves.has(key(leaf)) || attemptedLeaves.size >= MAX_LEAVES_PER_TARGET
+            || progress.leavesCleared >= MAX_LEAVES_PER_TASK) return false;
+        attemptedLeaves.add(key(leaf));
+        await update("clearing_leaves", { target });
+        const result = await breakBlockAt({ ...leaf, dimension: target.dimension }, { naturalLeaf: true });
+        if (completedBreak(result)) {
+          progress.leavesCleared += 1;
+          continue;
+        }
+        const reason = result?.executionError || result?.action?.message;
+        if (result?.action?.state === "safety_stop" || failureCategory(reason) === "safety_stop") {
+          throw new Error(reason || "清理树叶触发安全保护");
+        }
+        if (!TARGET_UNAVAILABLE.test(reason ?? "")) return false;
+      }
+      return false;
+    };
+
+    const moveOffSupport = async (target, attemptedLeaves) => {
+      await update("repositioning", { target });
+      for (const [offsetX, offsetZ] of STAND_OFFSETS) {
+        abortIfNeeded(signal, shouldCancel);
+        if (timedOut()) return false;
+        const point = { x: target.x + offsetX, y: target.y, z: target.z + offsetZ,
+          dimension: current.environment.dimension, distance: 0.5 };
+        if (!(await move(point))) continue;
+        if (!belowPlayer(target, current.environment.position) && await exposeTarget(target, attemptedLeaves)) return true;
+      }
+      return false;
+    };
+
+    const breakTarget = async (target) => {
+      await update("breaking", { target });
+      return breakBlockAt(target, {}, true);
+    };
+
+    let blockedSupport = false;
+    while (!enough() && progress.blocksBroken < plan.maxBlocks) {
+      abortIfNeeded(signal, shouldCancel);
+      if (timedOut()) return fail("砍树任务超时", "timeout");
+      if (plan.returnWhenFull && treeInventoryFull(current.inventory, plan.itemId)) return fail("背包已满", "inventory_full", false);
+      await update("scanning", { collected: collected() });
+      const scan = await api.scanBlocks(window, { blocks: logItems, radius: MAX_SCAN_RADIUS, verticalRadius: MAX_SCAN_VERTICAL_RADIUS, maxResults: 256 }, { timeoutMs: 20_000, treeOnly: true });
+      progress.scans += 1;
+      progress.scanRadius = scan?.radius ?? MAX_SCAN_RADIUS;
+      progress.verticalScanRadius = scan?.verticalRadius ?? MAX_SCAN_VERTICAL_RADIUS;
       const logs = (Array.isArray(scan?.blocks) ? scan.blocks : [])
-        .filter((block) => LOGS.has(String(block?.blockId || "").toLowerCase()))
+        .filter((block) => wantedLogs.has(String(block?.blockId || "").toLowerCase()))
+        .filter((block) => block.treeCandidate === true)
         .filter((block) => !consumed.has(key(block)));
-      if (!logs.length) return finish(failure("64 格范围内没有发现已加载的树干", "target_not_found", true, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
+      if (!logs.length) return fail(blockedSupport ? "部分原木是脚下支撑，未找到安全的侧面站位或其他可达树干" : "当前扫描范围内没有找到更多带天然叶冠的树干", "target_not_found");
       const origin = positionOf(current.environment);
       const treeClusters = clusters(logs);
       progress.treesFound = Math.max(progress.treesFound, treeClusters.length);
       const selected = nearestCluster(treeClusters, origin, consumed);
-      if (!selected) return finish(failure("没有可继续砍伐的树干", "target_not_found", true, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
-      progress.treesChopped += 1;
+      if (!selected) return fail("没有可继续砍伐的树干", "target_not_found");
       const targets = sortedTargets(selected.blocks, origin);
       let treeBroken = 0;
+      let awaitingPickup = 0;
       for (const target of targets) {
         if (enough() || progress.blocksBroken >= plan.maxBlocks) break;
         abortIfNeeded(signal, shouldCancel);
+        if (timedOut()) return fail("砍树任务超时", "timeout");
+        if (plan.returnWhenFull && treeInventoryFull(current.inventory, plan.itemId)) return fail("背包已满", "inventory_full", false);
         consumed.add(key(target));
-        if (!(target.visible && target.inReach)) {
-          await update("navigating", { target });
-          if (!(await moveNear(target))) continue;
-          const verify = await api.scanBlocks(window, { blocks: [target.blockId], radius: 4, verticalRadius: 4, maxResults: 16 });
-          progress.scans += 1;
-          const exact = (verify.blocks || []).find((block) => block.x === target.x && block.y === target.y && block.z === target.z && block.visible && block.inReach);
-          if (!exact) continue;
+        const attemptedLeaves = new Set();
+        const onSupport = belowPlayer(target, current.environment.position);
+        if (!onSupport && !(target.visible && target.inReach)) {
+          if (!(distance(positionOf(current.environment), target) <= 6 && await exposeTarget(target, attemptedLeaves))) {
+            await update("navigating", { target });
+            if (!(await moveNear(target))) continue;
+            if (!belowPlayer(target, current.environment.position) && !(await exposeTarget(target, attemptedLeaves))) continue;
+          }
         }
-        if (progress.blocksBroken >= plan.maxBlocks) break;
-        await update("breaking", { target });
-        const broken = await api.breakBlock(window, { x: target.x, y: target.y, z: target.z, dimension: target.dimension || current.environment.dimension, expectedBlockId: target.blockId }, { signal });
+        let broken = belowPlayer(target, current.environment.position) ? null : await breakTarget(target);
+        if (!broken || SUPPORT_REJECTION.test(broken.executionError ?? "")) {
+          if (!(await moveOffSupport(target, attemptedLeaves))) {
+            blockedSupport = true;
+            continue;
+          }
+          if (timedOut()) return fail("砍树任务超时", "timeout");
+          broken = await breakTarget(target);
+          if (SUPPORT_REJECTION.test(broken.executionError ?? "")) {
+            blockedSupport = true;
+            continue;
+          }
+        }
+        if (!completedBreak(broken) && TARGET_OBSCURED.test(broken?.executionError ?? "")
+            && await exposeTarget(target, attemptedLeaves)) {
+          broken = await breakTarget(target);
+        }
         if (!completedBreak(broken)) {
-          if (broken?.executionError && !/方块已变化|目标已不存在|目标位置已变化|目标区块尚未加载/u.test(String(broken.executionError))) {
+          if (broken?.executionError && !TARGET_UNAVAILABLE.test(broken.executionError) && !TARGET_OBSCURED.test(broken.executionError)) {
             const category = failureCategory(broken.executionError);
-            return finish(failure(broken.executionError, category, !["inventory_full", "safety_stop"].includes(category), { progress: { ...progress, collected: collected() }, taskId: task?.id }));
+            return fail(broken.executionError, category, !["inventory_full", "safety_stop"].includes(category));
           }
           continue;
         }
         treeBroken += 1;
         progress.blocksBroken += 1;
         chopped.push({ x: target.x, y: target.y, z: target.z, blockId: target.blockId });
-        await update("collecting", { blocksBroken: progress.blocksBroken });
-        await collectDrops();
+        current.inventory = await api.getInventory(window);
+        progress.collected = collected();
+        awaitingPickup += 1;
+        if (!enough() && awaitingPickup >= Math.min(MAX_LOGS_PER_PICKUP, plan.quantity - collected())) {
+          await update("collecting", { blocksBroken: progress.blocksBroken });
+          await collectDrops();
+          awaitingPickup = 0;
+        }
       }
-      if (treeBroken > 0) await collectDrops();
-      if (treeBroken === 0) {
-        // Do not loop forever on an unreachable tree cluster; a fresh scan can
-        // choose another tree that is actually exposed and navigable.
-        for (const block of selected.blocks) consumed.add(key(block));
+      if (treeBroken > 0) {
+        progress.treesChopped += 1;
+        if (!enough() && awaitingPickup) {
+          await update("collecting", { blocksBroken: progress.blocksBroken });
+          await collectDrops();
+        }
       }
     }
-    return finish({ ok: true, state: "completed", collected: progress.collected, requestedQuantity: plan.quantity, blocksBroken: progress.blocksBroken, treesFound: progress.treesFound, treesChopped: progress.treesChopped, chopped, progress: { ...progress, state: "completed" }, taskId: task?.id });
+    if (!enough()) return fail("达到砍伐方块上限，背包里的原木仍未达到目标数量", "block_limit", false);
+    return finish({ ok: true, state: "completed", collected: progress.collected, requestedQuantity: plan.quantity, blocksBroken: progress.blocksBroken, leavesCleared: progress.leavesCleared, treesFound: progress.treesFound, treesChopped: progress.treesChopped, chopped, progress: { ...progress, state: "completed" }, taskId: task?.id });
   } catch (error) {
     const cancelled = signal?.aborted || /已取消/u.test(String(error?.message || ""));
     const category = cancelled ? "cancelled" : failureCategory(error);
@@ -260,7 +407,7 @@ export async function chopTrees(window, rawPlan, {
 export function registerTreeTools(registry, { taskState = null, api, activeTasks = new Map(), eventQueue = null } = {}) {
   registry.register({
     name: "minecraft_chop_tree",
-    description: "扫描玩家附近 64 格内已加载的树干，安全移动并用兼容斧头砍伐，自动走到木材掉落物处拾取并读取背包确认。不会读取未加载区块或隔墙直接破坏。",
+    description: "扫描附近已加载并有天然叶冠的树簇，避开疑似建筑原木。同一树簇自上而下砍伐、集中拾取，最后核验背包。",
     parameters: TREE_SCHEMA,
     readOnly: false,
     timeoutMs: 15 * 60_000,
@@ -269,7 +416,8 @@ export function registerTreeTools(registry, { taskState = null, api, activeTasks
       return chopTrees(context.window, args, {
         signal: context.signal,
         api,
-        taskState,
+        taskState: context.collectionJob ? null : taskState,
+        beforeAction: context.beforeCollectionAction,
         shouldCancel: () => Boolean(taskId && activeTasks.get(taskId)?.cancelled),
         onTaskCreated: (task) => { if (task) { taskId = task.id; activeTasks.set(task.id, { callId: context.callId, cancelled: false }); } },
         onTaskFinished: (task) => { if (task) activeTasks.delete(task.id); },

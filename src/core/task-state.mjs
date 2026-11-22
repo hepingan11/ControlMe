@@ -210,10 +210,10 @@ export class TaskStateStore {
     return results;
   }
 
-  async markInterrupted(windowId, reason = "实时状态暂时不可用") {
+  async markInterrupted(windowId, reason = "实时状态暂时不可用", { exceptKind } = {}) {
     const results = [];
     for (const task of this.tasks.values()) {
-      if (task.windowId !== String(windowId) || !["pending", "running", "paused"].includes(task.status)) continue;
+      if (task.kind === exceptKind || task.windowId !== String(windowId) || !["pending", "running", "paused"].includes(task.status)) continue;
       task.status = "interrupted";
       task.failure = { failed: true, retryable: true, score: 0, reason, category: "interrupted" };
       task.updatedAt = this.now();
@@ -236,6 +236,7 @@ export class TaskStateStore {
     task.status = "running";
     task.attempts += 1;
     task.resumeCount += 1;
+    task.finishedAt = null;
     task.failure = null;
     task.updatedAt = this.now();
     await this.persist();
