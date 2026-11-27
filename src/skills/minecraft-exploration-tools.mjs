@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { inspectBlocks, quoteOreStands } from "../minecraft/minecraft-mod-api.mjs";
 import { validateSchema } from "../core/tool-registry.mjs";
-import { EXPLORATION_SCHEMA } from "../minecraft/minecraft-exploration-schema.mjs";
+import { DEFAULT_ORE_MAX_BLOCKS, EXPLORATION_SCHEMA, ORE_MAX_BLOCKS_SCHEMA } from "../minecraft/minecraft-exploration-schema.mjs";
 import { oreClusters, oreQuoteStands, oreStandPoints, rankOreQuotes } from "./minecraft-ore-planning.mjs";
 
 const DEFAULT_TARGET_BLOCKS = Object.freeze([
@@ -38,11 +38,14 @@ const PATH_SUPPORT = new Set([...TUNNEL_BLOCKS, "minecraft:grass_block", "minecr
 const MAX_MOVE_DISTANCE = 32;
 const MAX_PATH_BLOCKS = 8;
 const MAX_OPENINGS_PER_ROUTE = 2;
+const MAX_PICKUP_OPENINGS = 3;
+const MAX_PICKUP_ATTEMPTS = 8;
+const PICKUP_OPENING_CHANGED = "拾取开路已不符合安全条件";
 
 const DEFAULTS = Object.freeze({
   quantity: 8,
   maxMinutes: 10,
-  maxBlocks: 64,
+  maxBlocks: DEFAULT_ORE_MAX_BLOCKS,
   maxExplorationSteps: 8,
   scanRadius: 16,
   returnWhenFull: false,
@@ -65,7 +68,6 @@ export function validateExplorationPlan(raw = {}) {
   const scanRadius = number(raw.scanRadius, DEFAULTS.scanRadius);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 256) throw new Error("quantity 必须是 1 到 256 的整数");
   if (!Number.isFinite(maxMinutes) || maxMinutes <= 0 || maxMinutes > 15) throw new Error("maxMinutes 必须在 0 到 15 分钟之间");
-  if (!Number.isInteger(maxBlocks) || maxBlocks < 1 || maxBlocks > 512) throw new Error("maxBlocks 必须是 1 到 512 的整数");
   if (!Number.isInteger(maxExplorationSteps) || maxExplorationSteps < 1 || maxExplorationSteps > 32) throw new Error("maxExplorationSteps 必须是 1 到 32 的整数");
   if (!Number.isInteger(scanRadius) || scanRadius < 4 || scanRadius > 16) throw new Error("scanRadius 必须是 4 到 16 的整数");
   return { targetBlocks, quantity, maxMinutes, maxBlocks, maxExplorationSteps, scanRadius, returnWhenFull: raw.returnWhenFull === true };
@@ -185,6 +187,7 @@ function recoverableTargetMiss(result) {
 export async function exploreForOre(window, rawPlan, {
   signal,
   getAllowThroughWallMining = () => false,
+  getDirectOreMining = () => false,
   api = { getEnvironment, getInventory, inspectBlocks, quoteOreStands, scanBlocks, moveTo, breakBlock },
   taskState = null,
   existingTask = null,
@@ -228,7 +231,16 @@ export async function exploreForOre(window, rawPlan, {
 
   if (taskState && existingTask) task = existingTask;
   if (taskState && !task) {
-    task = await taskState.create({ kind: "ore_exploration", windowId: window.id, goal: { action: "minecraft_explore_for_ore", ...plan }, target: { blocks: plan.targetBlocks, quantity: plan.quantity }, params: plan, resumePolicy: "safe", maxAttempts: 3 });
+    task = await taskState.create({
+      kind: "ore_exploration",
+      windowId: window.id,
+      goal: { action: "minecraft_explore_for_ore", ...plan },
+      target: { blocks: plan.targetBlocks, quantity: plan.quantity },
+      params: plan,
+      progress,
+      resumePolicy: "safe",
+      maxAttempts: 3,
+    });
     await taskState.markStarted(task.id);
   }
   await onTaskCreated?.(task);
@@ -248,6 +260,7 @@ export async function exploreForOre(window, rawPlan, {
     const collected = () => [...new Set(plan.targetBlocks.map((blockId) => DROP_BY_BLOCK[blockId]))]
       .reduce((sum, itemId) => sum + Math.max(0, countItem(current?.inventory, itemId) - (baseline.get(itemId) || 0)), 0);
     const enough = () => collected() >= plan.quantity;
+    const wantedDrops = new Set(plan.targetBlocks.map((blockId) => DROP_BY_BLOCK[blockId]));
     const timedOut = () => Date.now() >= deadline;
     const act = async (method, args, options = {}) => {
       abortIfNeeded(signal, shouldCancel);
@@ -259,15 +272,17 @@ export async function exploreForOre(window, rawPlan, {
     };
     await update("observing");
     let noProgressCycles = 0;
+    let staircaseMoves = 0;
+    let directRouteTarget;
+    let directRoutingSupported = true;
 
-
-    const moveForMining = async (point) => {
+    const moveForMining = async (point, options) => {
       positionOf(current.environment);
       if (distance(current.environment.position, { x: point.x + 0.5, y: point.y + 0.5, z: point.z + 0.5 }) > MAX_MOVE_DISTANCE) return null;
       let moved;
       try {
         progress.moves = ++moves;
-        moved = await act("moveTo", point);
+        moved = await act("moveTo", point, options);
       } catch (error) {
         if (!recoverableMoveRejection(error)) throw error;
       }
@@ -276,20 +291,28 @@ export async function exploreForOre(window, rawPlan, {
       return moved;
     };
 
-    const canOpenPath = () => progress.pathBlocksBroken < MAX_PATH_BLOCKS
-      && progress.blocksBroken + progress.pathBlocksBroken + 1 < plan.maxBlocks;
+    const remainingBreaks = () => plan.maxBlocks === 0 ? Infinity
+      : plan.maxBlocks - progress.blocksBroken - progress.pathBlocksBroken;
+    const remainingFallbackCuts = () => plan.maxBlocks === 0 ? Infinity : MAX_PATH_BLOCKS - progress.pathBlocksBroken;
+    const canOpenPath = () => remainingFallbackCuts() > 0 && remainingBreaks() > 1;
     const breakObstruction = async (target, obstacle, extra = {}) => {
-      await update("opening_path", { target, obstacle, ...extra });
+      await update(extra.pickupOpening ? "opening_pickup" : extra.oreDescentTarget ? "descending" : "opening_path", { target, obstacle, ...extra });
       let broken;
       try {
         broken = await act("breakBlock", {
           x: obstacle.x, y: obstacle.y, z: obstacle.z, dimension, expectedBlockId: obstacle.blockId,
-        }, { safeOreOpening: true });
+        }, extra.directOpening ? { directOpening: extra.directOpening }
+          : extra.pickupOpening ? { pickupOpening: extra.pickupOpening }
+          : extra.oreDescentTarget ? { oreDescentTarget: extra.oreDescentTarget }
+          : { safeOreOpening: true, stairLanding: extra.stairLanding });
       } catch (error) {
-        if (/^(?:开路方块已不符合安全条件|目标方块被遮挡|目标方块已变化，请重新扫描|目标位置是空气)$/u.test(error.message)) return false;
+        if (extra.pickupOpening && error.message === PICKUP_OPENING_CHANGED) return false;
+        if (/^(?:开路方块已不符合安全条件|暴力挖矿开路已不符合安全条件|下挖落点已不符合安全条件|目标方块被遮挡|目标方块已变化，请重新扫描|目标位置是空气)$/u.test(error.message)) return false;
         throw error;
       }
       if (!isCompletedBreak(broken)) {
+        if (extra.pickupOpening && broken?.action?.changed === false
+            && (broken.executionError || broken.action.message) === PICKUP_OPENING_CHANGED) return false;
         if (broken?.action?.state === "safety_stop") throw new Error(broken.executionError || "开路触发安全保护");
         return false;
       }
@@ -297,6 +320,7 @@ export async function exploreForOre(window, rawPlan, {
       pathBlocks.push({ x: obstacle.x, y: obstacle.y, z: obstacle.z, blockId: obstacle.blockId });
       unreachableTargets.clear();
       current.environment = await api.getEnvironment(window);
+      if (extra.oreDescentTarget) current.inventory = await api.getInventory(window);
       return true;
     };
 
@@ -337,14 +361,97 @@ export async function exploreForOre(window, rawPlan, {
       return moved;
     };
 
-    const collectDrops = async () => {
-      current.environment = await api.getEnvironment(window);
-      const wanted = new Set(plan.targetBlocks.map((blockId) => DROP_BY_BLOCK[blockId]));
-      const drops = (Array.isArray(current.environment?.nearbyEntities) ? current.environment.nearbyEntities : [])
+    const nearbyDrops = () => (Array.isArray(current.environment?.nearbyEntities) ? current.environment.nearbyEntities : [])
         .filter((entity) => String(entity?.type || "").toLowerCase() === "minecraft:item")
-        .filter((entity) => !entity.itemId || wanted.has(String(entity.itemId).toLowerCase()))
+        .filter((entity) => !entity.itemId || wantedDrops.has(String(entity.itemId).toLowerCase()))
         .filter((entity) => ["x", "y", "z"].every((key) => Number.isFinite(Number(entity[key]))))
         .sort((a, b) => Number(a.distance ?? Infinity) - Number(b.distance ?? Infinity));
+
+    const deferredDrops = new Map();
+    const deferredVeins = new Set();
+    const deferDrop = (drop) => deferredDrops.set(drop.entityId, { player: { ...current.environment.position }, drop });
+    const canRetryDrop = (drop) => {
+      const previous = deferredDrops.get(drop.entityId);
+      return !previous || distance(previous.player, current.environment.position) >= 1.5 || distance(previous.drop, drop) >= 0.75;
+    };
+    const collectQuotedDrops = async () => {
+      const attempted = new Set();
+      const retriedOpening = new Set();
+      let pendingLanding;
+      let pickupCuts = 0;
+      for (let attempt = 0; attempt < MAX_PICKUP_ATTEMPTS && !enough(); attempt++) {
+        abortIfNeeded(signal, shouldCancel);
+        if (timedOut()) throw new Error("寻矿任务超时");
+        if (plan.returnWhenFull && current.inventory.full === true) break;
+        const drops = nearbyDrops().filter((drop) => Number.isInteger(drop.entityId)
+          && !attempted.has(drop.entityId) && canRetryDrop(drop)).slice(0, 8);
+        if (!drops.length) break;
+        const maxCuts = Math.max(0, Math.min(MAX_PICKUP_OPENINGS - pickupCuts, remainingBreaks()));
+        const quote = await api.quoteOreStands(window, {
+          dimension, pickupItems: drops.map((drop) => drop.entityId), maxCuts,
+          ...(pendingLanding ? { pickupLanding: pendingLanding } : {}),
+        });
+        if (quote.dimension !== dimension) throw new Error("寻矿期间维度已切换");
+        const route = quote.pickup ?? quote.pickupAdvance;
+        const opening = quote.pickupOpening;
+        const drop = drops.find((item) => item.entityId === (route ?? opening)?.entityId);
+        if (!drop) {
+          for (const item of drops) deferDrop(item);
+          await update("pickup_unreachable", { pendingDrops: drops.map(({ entityId, itemId, x, y, z }) => ({ entityId, itemId, x, y, z })),
+            pickupReason: quote.budgetExhausted ? "route_budget_exhausted" : "no_safe_pickup_route" });
+          break;
+        }
+        const before = collected();
+        let advanced = false;
+        if (!route) {
+          if (maxCuts <= 0 || !opening.landing || ![opening.x, opening.y, opening.z].every(Number.isInteger)
+              || !(TUNNEL_BLOCKS.has(opening.blockId) || opening.blockId === "minecraft:grass_block")) break;
+          const pickupOpening = { entityId: drop.entityId, landing: quotePosition(opening.landing) };
+          if (await breakObstruction(drop, opening, { pickupOpening })) {
+            pickupCuts++;
+            pendingLanding = pickupOpening.landing;
+            continue;
+          }
+          pendingLanding = undefined;
+          await delay(250, undefined, { signal });
+        } else if ([route.x, route.y, route.z].every(Number.isInteger) && Math.floor(route.standingY) === route.y) {
+          const stand = quotePosition(route);
+          await update("collecting_drop", { pickupDrop: drop, pickupStand: stand });
+          const arrived = route.here || isCompleted(await moveForMining({ ...stand, dimension, distance: 0.5 },
+            { oreCenter: true, standingY: route.standingY }));
+          if (arrived) await delay(350, undefined, { signal });
+          advanced = arrived && Boolean(quote.pickupAdvance);
+          if (advanced) pendingLanding = undefined;
+        }
+        current.environment = await api.getEnvironment(window);
+        current.inventory = await api.getInventory(window);
+        if (collected() > before) {
+          deferredDrops.clear();
+          await update("verifying_drop", { collected: collected(), pendingDrops: [], pickupReason: null });
+        }
+        if (advanced) continue;
+        const remainingDrop = nearbyDrops().find((item) => item.entityId === drop.entityId);
+        if (!route && remainingDrop && !retriedOpening.has(drop.entityId)) {
+          retriedOpening.add(drop.entityId);
+          continue;
+        }
+        attempted.add(drop.entityId);
+        if (remainingDrop) {
+          deferDrop(remainingDrop);
+          await update("pickup_unreachable", { pendingDrops: [remainingDrop], pickupReason: "pickup_not_confirmed" });
+        }
+      }
+    };
+
+    const collectDrops = async () => {
+      current.environment = await api.getEnvironment(window);
+      current.inventory = await api.getInventory(window);
+      if (enough()) return;
+      const drops = nearbyDrops();
+      if (api.quoteOreStands && drops.some((drop) => Number.isInteger(drop.entityId))) {
+        await collectQuotedDrops();
+        return;
+      }
       for (const drop of drops) {
         abortIfNeeded(signal, shouldCancel);
         const moved = await moveForMining({
@@ -360,22 +467,137 @@ export async function exploreForOre(window, rawPlan, {
     };
 
     const quotePosition = ({ x, y, z }) => ({ x, y, z });
+    const canMine = (block) => {
+      const player = current.environment.position;
+      return block?.inReach && (block.visible || getAllowThroughWallMining())
+        && !(block.y < player.y && Math.abs(block.x + 0.5 - player.x) < 1 && Math.abs(block.z + 0.5 - player.z) < 1);
+    };
+    const tryStaircase = async (candidates) => {
+      if (staircaseMoves >= 8 || !canOpenPath() || current.environment.onGround !== true) return false;
+      const origin = positionOf(current.environment);
+      const target = candidates.filter((block) => origin.y - block.y >= 2 && origin.y - block.y <= 6
+          && Math.hypot(block.x - origin.x, block.z - origin.z) <= 4)
+        .sort((a, b) => distance(origin, a) - distance(origin, b))[0];
+      if (!target) return false;
+      let landing;
+      let changed = false;
+      for (let cuts = 0; cuts <= 3; cuts++) {
+        abortIfNeeded(signal, shouldCancel);
+        if (timedOut()) throw new Error("寻矿任务超时");
+        const maxCuts = Math.min(3 - cuts, remainingFallbackCuts(), remainingBreaks() - 1);
+        const quote = await api.quoteOreStands(window, {
+          dimension, stairTarget: quotePosition(target), maxCuts, ...(landing ? { landing } : {}),
+        });
+        if (quote.dimension !== dimension) throw new Error("寻矿期间维度已切换");
+        const point = quote.sideStep ?? quote.stair?.landing;
+        if (!point || ![point.x, point.y, point.z].every(Number.isInteger)
+            || (landing && blockKey(point) !== blockKey(landing))
+            || Math.abs(point.x - origin.x) + Math.abs(point.z - origin.z) !== 1
+            || point.y !== origin.y - (quote.sideStep ? 0 : 1)) break;
+        if (quote.stair?.obstacle) {
+          const obstacle = quote.stair.obstacle;
+          if (maxCuts <= 0 || !TUNNEL_BLOCKS.has(obstacle.blockId) || obstacle.x !== point.x || obstacle.z !== point.z
+              || !Number.isInteger(obstacle.y) || obstacle.y < point.y || obstacle.y > point.y + 2) break;
+          landing = point;
+          if (!(await breakObstruction(target, obstacle, { stairLanding: landing }))) break;
+          changed = true;
+          continue;
+        }
+        await update(quote.sideStep ? "sidestepping" : "descending", { target, stand: point });
+        staircaseMoves++;
+        const moved = await moveForMining({ ...point, dimension, distance: 0.5 });
+        const arrived = positionOf(current.environment);
+        if (isCompleted(moved) && current.environment.onGround === true
+            && arrived.x === point.x && arrived.y === point.y && arrived.z === point.z) {
+          unreachableTargets.clear();
+          return true;
+        }
+        break;
+      }
+      return changed;
+    };
+
+    const chooseDescent = async (descent, candidates) => {
+      if (!descent || current.environment.onGround !== true) return null;
+      const origin = positionOf(current.environment);
+      const target = candidates.find((block) => block.x === origin.x && block.z === origin.z
+        && blockKey(quotePosition(block)) === blockKey(descent.target ?? {}));
+      const depth = origin.y - (target?.y ?? origin.y);
+      const blockBudget = remainingBreaks();
+      if (depth < 1 || depth > blockBudget || descent.x !== origin.x || descent.y !== origin.y - 1 || descent.z !== origin.z) return null;
+      const oreDescentTarget = quotePosition(target);
+      if (depth === 1 && descent.blockId === target.blockId) return { target, oreDescentTarget };
+      if (depth > 1 && (TUNNEL_BLOCKS.has(descent.blockId) || descent.blockId === "minecraft:grass_block")
+          && await breakObstruction(target, descent, { oreDescentTarget })) return { opened: true };
+      return null;
+    };
+
+    const approachDescent = async (approach, candidates) => {
+      if (!approach || current.environment.onGround !== true) return null;
+      const { stand, target: targetPos } = approach;
+      const target = candidates.find((block) => blockKey(quotePosition(block)) === blockKey(targetPos ?? {}));
+      const origin = positionOf(current.environment);
+      const budget = remainingBreaks();
+      if (!target || !stand || stand.x !== target.x || stand.z !== target.z || stand.y !== origin.y
+          || Math.abs(stand.x - origin.x) + Math.abs(stand.z - origin.z) > 6
+          || stand.y - target.y < 1 || stand.y - target.y > budget) return null;
+      await update("approaching_descent", { target, stand });
+      const moved = await moveForMining({ ...stand, dimension, distance: 0.5 }, { oreCenter: true });
+      if (!isCompleted(moved) || blockKey(quotePosition(positionOf(current.environment))) !== blockKey(stand)) return null;
+      const quote = await api.quoteOreStands(window, { dimension, stands: [], targets: [quotePosition(target)] });
+      if (quote.dimension !== dimension) throw new Error("寻矿期间维度已切换");
+      if (quote.descentRejected) progress.descentRejected = quote.descentRejected;
+      return chooseDescent(quote.descent, [target]);
+    };
+
+    const recheckDescentAfterMove = async (previous, candidates) => {
+      if (!api.quoteOreStands || current.environment.onGround !== true) return null;
+      const origin = positionOf(current.environment);
+      if (blockKey(origin) === blockKey(previous)) return null;
+      const below = candidates.filter((block) => block.x === origin.x && block.z === origin.z && block.y < origin.y);
+      if (!below.length) return null;
+      abortIfNeeded(signal, shouldCancel);
+      const quote = await api.quoteOreStands(window, { dimension, stands: [], targets: below.map(quotePosition) });
+      if (quote.dimension !== dimension) throw new Error("寻矿期间维度已切换");
+      if (quote.descentRejected) progress.descentRejected = quote.descentRejected;
+      return await chooseDescent(quote.descent, below)
+        ?? await approachDescent(quote.descentApproach, below);
+    };
+
     const chooseQuotedTarget = async (candidates) => {
-      const remaining = Math.min(plan.quantity - collected(), plan.maxBlocks - progress.blocksBroken - progress.pathBlocksBroken);
+      const remaining = Math.min(plan.quantity - collected(), remainingBreaks());
       const allowOpening = remaining > 0 && canOpenPath();
       const targets = candidates.slice(0, 64);
       let shortcutSupported = false;
+      let staircaseSupported = false;
+      let descent;
+      let descentApproach;
       const quote = async (stands) => {
         abortIfNeeded(signal, shouldCancel);
         const result = await api.quoteOreStands(window, {
-          dimension, stands, targets: targets.map(quotePosition), allowThroughWallMining: getAllowThroughWallMining(),
+          dimension, stands, targets: targets.map(quotePosition),
         });
         if (result.dimension !== dimension) throw new Error("寻矿期间维度已切换");
         shortcutSupported = result.shortcutSupported === true;
+        staircaseSupported ||= result.staircaseSupported === true;
+        descent = result.descent;
+        descentApproach = result.descentApproach;
+        if (result.descentRejected) progress.descentRejected = result.descentRejected;
         progress.routeQuoteBudgetExhausted ||= result.budgetExhausted === true;
         return rankOreQuotes(result.quotes, targets, remaining, { allowOpening });
       };
       const plans = await quote(oreQuoteStands(targets, positionOf(current.environment)));
+      if (!plans.some((plan) => plan.here && !plan.opening && !plan.pillar)) {
+        let choice = await chooseDescent(descent, targets);
+        if (choice) return choice;
+        descent = undefined;
+        if (descentApproach?.stand
+            && blockKey(descentApproach.stand) === blockKey(quotePosition(positionOf(current.environment)))) {
+          choice = await approachDescent(descentApproach, targets);
+          if (choice) return choice;
+          descentApproach = undefined;
+        }
+      }
       const tried = new Set();
       let checkedShortcut = false;
       for (const selected of plans) {
@@ -393,8 +615,7 @@ export async function exploreForOre(window, rawPlan, {
         if (!selected.here) {
           if (!checkedShortcut && shortcutSupported && canOpenPath() && travelTicks > 25) {
             checkedShortcut = true;
-            const maxCuts = Math.min(MAX_OPENINGS_PER_ROUTE, MAX_PATH_BLOCKS - progress.pathBlocksBroken,
-              plan.maxBlocks - progress.blocksBroken - progress.pathBlocksBroken - 1);
+            const maxCuts = Math.min(MAX_OPENINGS_PER_ROUTE, remainingFallbackCuts(), remainingBreaks() - 1);
             const result = await api.quoteOreStands(window, { dimension, shortcutStand: quotePosition(stand), maxCuts });
             if (result.dimension !== dimension) throw new Error("寻矿期间维度已切换");
             const shortcut = result.shortcut;
@@ -404,22 +625,61 @@ export async function exploreForOre(window, rawPlan, {
               if (await breakObstruction(selected.target, shortcut.obstacle, { routeQuote, shortcut })) return { opened: true };
             }
           }
+          const previous = positionOf(current.environment);
           const moved = await moveForMining({ ...stand, dimension, distance: 0.5 });
-          if (!isCompleted(moved)) continue;
-          confirmed = (await quote([])).find((plan) => plan.here);
-          if (!confirmed) continue;
+          confirmed = isCompleted(moved) ? (await quote([])).find((plan) => plan.here) : null;
+          if (!confirmed) {
+            const choice = await recheckDescentAfterMove(previous, targets);
+            if (choice) return choice;
+            continue;
+          }
         }
         if (!confirmed.opening) return { target: confirmed.target, pillar: confirmed.pillar };
         const obstacle = confirmed.opening;
         if (await breakObstruction(confirmed.target, obstacle, { routeQuote })) return { opened: true };
       }
-      return null;
+      return await chooseDescent(descent, targets) ?? await approachDescent(descentApproach, targets) ?? { staircaseSupported };
     };
 
+    const chooseExcavationRoute = async (candidates) => {
+      abortIfNeeded(signal, shouldCancel);
+      const maxCuts = Math.min(ORE_MAX_BLOCKS_SCHEMA.maximum, remainingBreaks() - 1);
+      const targets = candidates.slice(0, 64);
+      let quote;
+      try {
+        quote = await api.quoteOreStands(window, { dimension, directTargets: targets.map(quotePosition), maxCuts });
+      } catch (error) {
+        if (error.message !== "不支持的参数：directTargets") throw error;
+        directRoutingSupported = false;
+        return null;
+      }
+      if (quote.dimension !== dimension) throw new Error("寻矿期间维度已切换");
+      progress.routeQuoteBudgetExhausted ||= quote.budgetExhausted === true;
+      const route = quote.directRoute;
+      const target = route && targets.find((block) => blockKey(quotePosition(block)) === blockKey(route.target));
+      if (!target) return null;
+      const { landing, obstacle } = route;
+      if (!landing) return { target, oreDescentTarget: route.mineBelow ? route.target : undefined };
+      await update("route_selected", { target, stand: landing, routeDistance: route.distance });
+      if (obstacle) {
+        if (maxCuts > 0 && await breakObstruction(target, obstacle, { directOpening: { landing, target: route.target } })) {
+          return { advanced: true, target };
+        }
+        return null;
+      }
+      const previous = current.environment.position;
+      const moved = await moveForMining({ ...landing, dimension, distance: 0.5 }, { oreCenter: true });
+      return isCompleted(moved) && distance(previous, current.environment.position) > 0.01 ? { advanced: true, target } : null;
+    };
+
+    if (api.quoteOreStands && nearbyDrops().some((drop) => Number.isInteger(drop.entityId))) {
+      await collectDrops();
+      progress.collected = collected();
+    }
     while (!enough()) {
       abortIfNeeded(signal, shouldCancel);
       if (timedOut()) return finish(terminalFailure("寻矿任务超时", "timeout", true, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
-      if (progress.blocksBroken + progress.pathBlocksBroken >= plan.maxBlocks) return finish(terminalFailure("达到最大挖掘方块数", "limit_reached", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
+      if (remainingBreaks() <= 0) return finish(terminalFailure("达到最大挖掘方块数", "limit_reached", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
       if (plan.returnWhenFull && current.inventory?.full === true) return finish(terminalFailure("背包已满", "inventory_full", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
       await update("scanning", { collected: collected() });
       const scansForCycle = [Math.min(8, plan.scanRadius), plan.scanRadius].filter((radius, index, list) => index === 0 || radius !== list[index - 1]);
@@ -429,24 +689,51 @@ export async function exploreForOre(window, rawPlan, {
         const scan = await api.scanBlocks(window, { blocks: plan.targetBlocks, radius, maxResults: 64 });
         scans += 1;
         progress.scans = scans;
-        const found = scanTargets(scan, plan.targetBlocks).filter((item) => !seenTargets.has(blockKey(item)) && !unreachableTargets.has(blockKey(item)));
+        const found = scanTargets(scan, plan.targetBlocks).filter((item) => !seenTargets.has(blockKey(item))
+          && !unreachableTargets.has(blockKey(item)) && !deferredVeins.has(blockKey(item)));
         candidates = [...new Map([...candidates, ...found].map((block) => [blockKey(block), block])).values()].sort(targetSort);
         if (!api.quoteOreStands && candidates.some((item) => item.visible || (item.inReach && getAllowThroughWallMining()))) break;
       }
 
       let quotedTarget;
       let quotedPillar;
+      let oreDescentTarget;
+      let fromExcavationRoute = false;
       if (api.quoteOreStands && candidates.length) {
-        const choice = await chooseQuotedTarget(candidates);
+        const previousTarget = candidates.find((block) => blockKey(block) === directRouteTarget);
+        const preferExcavation = getDirectOreMining() === true || Boolean(previousTarget);
+        let choice;
+        if (preferExcavation && directRoutingSupported) {
+          choice = await chooseExcavationRoute(previousTarget ? [previousTarget] : candidates);
+          fromExcavationRoute = Boolean(choice);
+        }
+        directRouteTarget = undefined;
+        if (!choice) {
+          choice = await chooseQuotedTarget(candidates);
+          if ((!preferExcavation || (previousTarget && candidates.length > 1)) && !choice?.target && !choice?.opened && directRoutingSupported
+              && !candidates.some((block) => block.visible && canMine(block))) {
+            const route = await chooseExcavationRoute(candidates);
+            if (route) {
+              choice = route;
+              fromExcavationRoute = true;
+            }
+          }
+        }
+        if (choice?.advanced) {
+          directRouteTarget = blockKey(choice.target);
+          continue;
+        }
         if (choice?.opened) continue;
         if (choice?.target) {
           quotedTarget = choice.target;
           quotedPillar = choice.pillar;
+          oreDescentTarget = choice.oreDescentTarget;
+        } else if (choice?.staircaseSupported && !candidates.some(canMine) && await tryStaircase(candidates)) {
+          continue;
         }
       }
       if (candidates.length) {
         const clusters = oreClusters(candidates);
-        const canMine = (block) => block?.inReach && (block.visible || getAllowThroughWallMining());
         const origins = positionOf(current.environment);
         const rankCluster = (cluster) => Math.min(...cluster.map((block) => distance(origins, block))) - Math.min(8, cluster.length) * 2;
         clusters.sort((a, b) => Number(b.some(canMine)) - Number(a.some(canMine)) || rankCluster(a) - rankCluster(b));
@@ -468,20 +755,36 @@ export async function exploreForOre(window, rawPlan, {
             return true;
           };
           let reachable = false;
+          let opened = false;
           const blocked = [];
+          const confirmAfterMove = async (moved, previous) => {
+            if (isCompleted(moved) && await confirmTarget()) return true;
+            const choice = await recheckDescentAfterMove(previous, cluster);
+            if (choice?.opened) {
+              opened = true;
+              return true;
+            }
+            if (!choice?.target) return false;
+            target = choice.target;
+            oreDescentTarget = choice.oreDescentTarget;
+            return true;
+          };
           for (const point of points) {
             abortIfNeeded(signal, shouldCancel);
             await update("navigating", { target, stand: { x: point.x, y: point.y, z: point.z }, targetVisible: Boolean(target.visible) });
+            const previous = positionOf(current.environment);
             const moved = await moveForMining(point);
             if (moved?.move?.state === "stuck") blocked.push(point);
-            if (isCompleted(moved) && await confirmTarget()) { reachable = true; break; }
+            if (await confirmAfterMove(moved, previous)) { reachable = true; break; }
           }
           if (!reachable) {
             for (const point of blocked.slice(0, 2)) {
               if (!canOpenPath()) break;
-              if (isCompleted(await moveWithPossibleOpening(point)) && await confirmTarget()) { reachable = true; break; }
+              const previous = positionOf(current.environment);
+              if (await confirmAfterMove(await moveWithPossibleOpening(point), previous)) { reachable = true; break; }
             }
           }
+          if (opened) continue;
           if (!reachable) {
             for (const block of cluster) unreachableTargets.add(blockKey(block));
             noProgressCycles += 1;
@@ -489,15 +792,20 @@ export async function exploreForOre(window, rawPlan, {
           }
         }
         seenTargets.add(blockKey(target));
-        await update(quotedPillar ? "pillaring" : "breaking", { target, pillar: quotedPillar ?? null });
-        if (progress.blocksBroken + progress.pathBlocksBroken >= plan.maxBlocks) return finish(terminalFailure("达到最大挖掘方块数", "limit_reached", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
+        await update(oreDescentTarget ? "descending" : quotedPillar ? "pillaring" : "breaking", { target, pillar: quotedPillar ?? null });
+        if (remainingBreaks() <= 0) return finish(terminalFailure("达到最大挖掘方块数", "limit_reached", false, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
         const orePillar = api.quoteOreStands ? (quotedPillar ? { height: quotedPillar.height, material: quotedPillar.material } : null) : undefined;
         let broken;
         try {
           broken = await act("breakBlock", { x: target.x, y: target.y, z: target.z, dimension: target.dimension || current.environment?.dimension, expectedBlockId: target.blockId },
-            { allowThroughWallMining: getAllowThroughWallMining(), orePillar });
+            oreDescentTarget ? { oreDescentTarget } : { allowThroughWallMining: !fromExcavationRoute && getAllowThroughWallMining(), orePillar });
         } catch (error) {
           if (api.quoteOreStands && error.message === "寻矿垫高报价已变化") continue;
+          if (oreDescentTarget && error.message === "下挖落点已不符合安全条件") {
+            seenTargets.delete(blockKey(target));
+            unreachableTargets.add(blockKey(target));
+            continue;
+          }
           throw error;
         }
         if (broken?.ok === false || broken?.action?.state !== "completed" || broken.action.changed !== true) {
@@ -510,14 +818,25 @@ export async function exploreForOre(window, rawPlan, {
         }
         minedBlocks.push({ x: target.x, y: target.y, z: target.z, blockId: target.blockId });
         progress.blocksBroken += 1;
+        const dropId = DROP_BY_BLOCK[target.blockId];
+        const beforePickup = countItem(current.inventory, dropId);
         await update("verifying_drop", { blocksBroken: progress.blocksBroken });
         await collectDrops();
+        if (!fromExcavationRoute && getAllowThroughWallMining() && !target.visible && countItem(current.inventory, dropId) <= beforePickup
+            && nearbyDrops().some((drop) => drop.itemId === dropId && deferredDrops.has(drop.entityId) && distance(drop, target) <= 4)) {
+          for (const block of cluster) deferredVeins.add(blockKey(block));
+          await update("pickup_unreachable", { deferredVein: quotePosition(target), collected: collected() });
+        }
         progress.collected = collected();
         noProgressCycles = 0;
         continue;
       }
 
       if (explorationSteps >= plan.maxExplorationSteps) {
+        if (progress.pendingDrops?.length) {
+          return finish(terminalFailure("仍有目标掉落物未确认拾取，当前找不到可用的拾取路线", "pickup_unreachable", true,
+            { progress: { ...progress, collected: collected() }, taskId: task?.id }));
+        }
         const reason = progress.routeQuoteBudgetExhausted ? "已达到探索步数上限，部分站位未能在寻路预算内确认"
           : "已达到探索步数上限，当前已探索区域未发现足够可采矿物";
         return finish(terminalFailure(reason, "target_not_found", true, { progress: { ...progress, collected: collected() }, taskId: task?.id }));
@@ -551,7 +870,8 @@ export async function exploreForOre(window, rawPlan, {
   }
 }
 
-export function registerExplorationTools(registry, { taskState = null, api, getAllowThroughWallMining, activeTasks = new Map(), eventQueue = null } = {}) {
+export function registerExplorationTools(registry, { taskState = null, api, getAllowThroughWallMining, getDirectOreMining,
+  getMaxBlocks = () => DEFAULT_ORE_MAX_BLOCKS, activeTasks = new Map(), eventQueue = null } = {}) {
   registry.register({
     name: "minecraft_explore_for_ore",
     description: "分阶段扫描已加载区域，安全靠近矿石并在交互范围内挖掘，读取背包确认掉落。是否允许挖掘被遮挡方块由后台配置决定。",
@@ -560,9 +880,13 @@ export function registerExplorationTools(registry, { taskState = null, api, getA
     timeoutMs: 15 * 60_000,
     handler: (args, context) => {
       let taskId = null;
-      return exploreForOre(context.window, args, {
+      const configuredLimit = getMaxBlocks();
+      let maxBlocks = args.maxBlocks ?? configuredLimit;
+      if (configuredLimit > 0 && (maxBlocks === 0 || maxBlocks > configuredLimit)) maxBlocks = configuredLimit;
+      return exploreForOre(context.window, { ...args, maxBlocks }, {
         signal: context.signal,
         getAllowThroughWallMining,
+        getDirectOreMining,
         api,
         taskState,
         beforeAction: context.beforeOreAction,

@@ -8,10 +8,10 @@ export function createPage(root, context) {
       return;
     }
     feed.innerHTML = messages.map((message) => {
-      const mine = /^(我|机器人|Minecraft AI)/u.test(message.text ?? "") || message.mine;
+      const mine = /^(我|机器人|ControlMe)/u.test(message.text ?? "") || message.mine;
       return `<div class="chat-message ${mine ? "me" : ""}">
         <div class="chat-avatar">${mine ? "AI" : "MC"}</div>
-        <div class="bubble-wrap"><div class="bubble">${escapeHtml(message.text ?? "")}</div><div class="message-meta">${escapeHtml(message.time ?? "刚刚")} · ${mine ? "Minecraft AI" : "游戏聊天"}</div></div>
+        <div class="bubble-wrap"><div class="bubble">${escapeHtml(message.text ?? "")}</div><div class="message-meta">${escapeHtml(message.time ?? "刚刚")} · ${mine ? "ControlMe" : "游戏聊天"}</div></div>
       </div>`;
     }).join("");
     feed.scrollTop = feed.scrollHeight;

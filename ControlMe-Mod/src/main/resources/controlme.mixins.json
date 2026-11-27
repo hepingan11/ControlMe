@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "com.controlme.mod.mixin",
+  "client": ["BlockItemPlacementAccessor", "BlockPredictionAccessor", "ClientLevelPredictionAccessor", "CombatDamageMixin", "CombatInputMixin", "CombatSprintInputMixin", "DuelChatMixin", "DuelOutgoingChatMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

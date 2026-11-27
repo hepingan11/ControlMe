@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
@@ -15,10 +15,10 @@ const steve = { uuid: "00000000-0000-0000-0000-000000000002", name: "Steve", dis
 
 test("follow commands use only imperative current messages and resolve the speaker", () => {
   for (const text of ["跟随", "请开始跟随附近的玩家", "follow", "follow nearest"]) assert.deepEqual(followCommandFromChat(text), { action: "start" });
-  assert.deepEqual(followCommandFromChat("<Alex> @MinecraftAI 跟随我"), { action: "start", targetName: "Alex" });
-  assert.deepEqual(followCommandFromChat("<Alex> @MinecraftAI 跟着 Steve！"), { action: "start", targetName: "Steve" });
+  assert.deepEqual(followCommandFromChat("<Alex> @ControlMe 跟随我"), { action: "start", targetName: "Alex" });
+  assert.deepEqual(followCommandFromChat("<Alex> @ControlMe 跟着 Steve！"), { action: "start", targetName: "Steve" });
   for (const text of ["停止跟随", "不要跟随我", "stop following", "请取消跟随"]) assert.deepEqual(followCommandFromChat(text), { action: "stop" });
-  for (const text of ["你在跟随谁", "怎么跟随玩家", "怎么停止跟随", "可以跟随我吗", "你正在跟随Steve", "不要开始跟随", "<跟随> @MinecraftAI 你好", "can you follow me?", "跟随任务进展如何"]) assert.equal(followCommandFromChat(text), null, text);
+  for (const text of ["你在跟随谁", "怎么跟随玩家", "怎么停止跟随", "可以跟随我吗", "你正在跟随Steve", "不要开始跟随", "<跟随> @ControlMe 你好", "can you follow me?", "跟随任务进展如何"]) assert.equal(followCommandFromChat(text), null, text);
 });
 
 test("real server public/private chat formats identify the sender, not the recipient", () => {
@@ -62,8 +62,8 @@ test("backend rejects invalid plans before invoking the Mod", () => {
 
 test("authenticated discovery → selection → start, dashboard/CLI, stop and failure handling", async (t) => {
   const temporary = await mkdtemp(path.join(tmpdir(), "minecraft-follow-test-"));
-  const oldRegistry = process.env.MC_AI_REGISTRY_DIR;
-  process.env.MC_AI_REGISTRY_DIR = temporary;
+  const oldRegistry = process.env.CONTROLME_REGISTRY_DIR;
+  process.env.CONTROLME_REGISTRY_DIR = temporary;
   let players = [alex, steve];
   let task = null;
   let failStart = false;
@@ -100,7 +100,7 @@ test("authenticated discovery → selection → start, dashboard/CLI, stop and f
   t.after(async () => {
     if (dashboard && dashboard.exitCode === null) { dashboard.kill(); await once(dashboard, "exit"); }
     await new Promise((resolve) => mod.close(resolve));
-    if (oldRegistry === undefined) delete process.env.MC_AI_REGISTRY_DIR; else process.env.MC_AI_REGISTRY_DIR = oldRegistry;
+    if (oldRegistry === undefined) delete process.env.CONTROLME_REGISTRY_DIR; else process.env.CONTROLME_REGISTRY_DIR = oldRegistry;
     await rm(temporary, { recursive: true, force: true });
   });
 
@@ -131,36 +131,36 @@ test("authenticated discovery → selection → start, dashboard/CLI, stop and f
     if (skill === "minecraft_follow") throw new Error("目标已离线");
     return { activity: "idle" };
   } });
-  const context = await service.skillContextFor("<Alex> @MinecraftAI 跟随我");
+  const context = await service.skillContextFor("<Alex> @ControlMe 跟随我");
   assert.match(context, /executionError/u);
   assert.deepEqual(service.status.lastSkills, ["minecraft_follow", "minecraft_observe"]);
-  await service.skillContextFor("<Alex> @MinecraftAI 你在跟随谁");
+  await service.skillContextFor("<Alex> @ControlMe 你在跟随谁");
   assert.deepEqual(service.status.lastSkills, ["minecraft_observe"]);
-  assert.match(await service.generateReply("[[Alex head]Alex -> me] @MinecraftAI 跟随我"), /目标已离线/u);
+  assert.match(await service.generateReply("[[Alex head]Alex -> me] @ControlMe 跟随我"), /目标已离线/u);
   // No API key is configured, so a model request would fail this regression test.
   const feedbackService = new AutoReplyService({ skillExecutor: async (skill) => skill === "minecraft_follow"
     ? { ok: true, follow: { active: true, state: "paused", targetName: "Alex" } } : { activity: "following" } });
-  assert.match(await feedbackService.generateReply("[Alex head]九华阁 Alex: @MinecraftAI 跟随我"), /暂未移动/u);
+  assert.match(await feedbackService.generateReply("[Alex head]九华阁 Alex: @ControlMe 跟随我"), /暂未移动/u);
   let generated = 0;
   feedbackService.generateReply = async () => { generated++; return "已停止跟随。"; };
-  await feedbackService.processLine("[21:54:38] [Render thread/INFO]: [CHAT] [me -> [Alex head]Alex] @MinecraftAI 跟随我");
+  await feedbackService.processLine("[21:54:38] [Render thread/INFO]: [CHAT] [me -> [Alex head]Alex] @ControlMe 跟随我");
   assert.equal(generated, 0, "outgoing echo must not trigger another command");
-  await feedbackService.processLine("[21:54:38] [Render thread/INFO]: [CHAT] [[Alex head]Alex -> me] @MinecraftAI 跟随我");
+  await feedbackService.processLine("[21:54:38] [Render thread/INFO]: [CHAT] [[Alex head]Alex -> me] @ControlMe 跟随我");
   assert.equal(generated, 1, "incoming private chat must trigger");
   const miningFailure = new AutoReplyService({ skillExecutor: async (skill) => {
     if (skill === "minecraft_mining") throw new Error("背包中没有可用的镐");
     return { activity: "idle" };
   } });
-  assert.match(await miningFailure.skillContextFor("<Alex> @MinecraftAI 开始挖矿"), /executionError/u);
+  assert.match(await miningFailure.skillContextFor("<Alex> @ControlMe 开始挖矿"), /executionError/u);
   assert.deepEqual(miningFailure.status.lastSkills, ["minecraft_mining", "minecraft_observe"]);
 
   const portProbe = http.createServer();
   portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening");
   const port = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
-  dashboard = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  dashboard = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."),
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_AI_CONFIG_PATH: path.join(temporary, "config.json"), MC_AI_TASKS_PATH: path.join(temporary, "tasks.json"), MC_AI_KNOWLEDGE_PATH: path.join(temporary, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(temporary, "experiences.json") },
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_CONFIG_PATH: path.join(temporary, "config.json"), CONTROLME_TASKS_PATH: path.join(temporary, "tasks.json"), CONTROLME_KNOWLEDGE_PATH: path.join(temporary, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(temporary, "experiences.json") },
     windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   await Promise.race([
@@ -184,7 +184,7 @@ test("authenticated discovery → selection → start, dashboard/CLI, stop and f
   assert.match((await api("minecraft_follow", {})).data.error, /多个/u);
   assert.equal((await api("minecraft_follow", { windowId: "123" })).data.result.follow.targetName, "Steve");
   await api("minecraft_follow/stop", { windowId: "123" });
-  const cli = spawn(process.execPath, ["minecraft-chat-bridge.mjs", "follow", "--window-id", "123", "--player=Alex"], { cwd: path.resolve(import.meta.dirname, ".."), env: process.env, windowsHide: true });
+  const cli = spawn(process.execPath, ["ControlMe-chat-bridge.mjs", "follow", "--window-id", "123", "--player=Alex"], { cwd: path.resolve(import.meta.dirname, ".."), env: process.env, windowsHide: true });
   let output = "";
   cli.stdout.setEncoding("utf8").on("data", (text) => { output += text; });
   const [exitCode] = await once(cli, "exit");

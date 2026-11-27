@@ -1,0 +1,72 @@
+plugins {
+    id "net.fabricmc.fabric-loom" version "1.19.3"
+    id "maven-publish"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+def minecraftVersion = project.minecraft_version
+def fabricVersions = [
+    "26.1": [api: "0.145.1+26.1", rendering: "23.0.4"],
+    "26.1.1": [api: "0.145.4+26.1.1", rendering: "23.0.4"],
+    "26.1.2": [api: "0.155.3+26.1.2", rendering: "23.3.1"],
+    "26.2": [api: "0.154.2+26.2", rendering: "25.3.1"],
+    "26.3": [api: "0.166.2+26.3", rendering: "27.3.1"],
+]
+def fabric = fabricVersions[minecraftVersion]
+if (fabric == null) {
+    throw new GradleException("Unsupported Minecraft version ${minecraftVersion}. Choose ${fabricVersions.keySet().join(', ')}.")
+}
+
+layout.buildDirectory = layout.projectDirectory.dir("build/${minecraftVersion}")
+sourceSets.main.java.srcDir(minecraftVersion == "26.3" ? "src/26.3/java" : "src/26.1-26.2/java")
+sourceSets.main.java.srcDir(minecraftVersion.startsWith("26.1") ? "src/26.1/java" : "src/26.2-26.3/java")
+
+base {
+    archivesName = "${project.archives_base_name}-${minecraftVersion}"
+}
+
+repositories {
+    maven { url = "https://maven.aliyun.com/repository/public" }
+    mavenCentral()
+    maven { url = "https://maven.fabricmc.net/" }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraftVersion}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric.api}"
+}
+
+processResources {
+    def metadata = [version: project.version, minecraftVersion: minecraftVersion, renderingVersion: fabric.rendering]
+    inputs.properties metadata
+    filesMatching("fabric.mod.json") {
+        expand metadata
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+    options.release = 25
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+    withSourcesJar()
+}
+
+jar {
+    from("LICENSE") {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            from components.java
+        }
+    }
+}

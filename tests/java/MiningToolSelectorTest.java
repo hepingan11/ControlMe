@@ -1,4 +1,4 @@
-package com.minecraffai.mod;
+package com.controlme.mod;
 
 import java.util.ArrayList;
 import java.util.List;

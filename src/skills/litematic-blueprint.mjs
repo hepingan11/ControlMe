@@ -1,14 +1,14 @@
-﻿import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import nbt from "prismarine-nbt";
-import { PROJECT_ROOT } from "../core/project-paths.mjs";
+import { PROJECT_ROOT, controlMeEnv } from "../core/project-paths.mjs";
 
 const DEFAULT_BLUEPRINT_DIR = path.join(PROJECT_ROOT, "data", "blueprints");
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_REGION_CELLS = 8_000_000;
 const DEFAULT_MAX_BLOCKS = 32_768;
 const BLOCK_ID = /^minecraft:[a-z0-9_./-]+$/u;
-const BLUEPRINT_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,127}\.litematic$/u;
+const INVALID_PATH_COMPONENT = /[\\:\u0000-\u001f<>|"*?]|[. ]$/u;
 
 function integer(value, name) {
   const result = Number(value);
@@ -23,26 +23,34 @@ function dimension(value, name) {
 }
 
 function safeBlueprintName(name) {
-  let result = String(name ?? "").trim();
+  let result = String(name ?? "").trim().replaceAll("\\", "/");
   if (!result) throw new Error("蓝图名称不能为空");
-  if (!result.toLowerCase().endsWith(".litematic")) result += ".litematic";
-  if (!BLUEPRINT_NAME_PATTERN.test(result)) {
-    throw new Error("蓝图名称只能包含 Unicode 字母、数字（包括中文）、下划线、点和短横线，并且必须是 .litematic");
+  if (result.length > 512 || result.split("/").some((part) => !part || INVALID_PATH_COMPONENT.test(part))) {
+    throw new Error("蓝图必须是允许目录内的 .litematic 相对路径，不能包含空路径、上级目录或绝对路径");
   }
+  if (!result.toLowerCase().endsWith(".litematic")) result += ".litematic";
   return result;
 }
 
-function blueprintDirectories(directory) {
+function blueprintDirectories(directory, window, source) {
+  const logPath = window?.logPath;
+  const gameSchematics = typeof logPath === "string" && path.isAbsolute(logPath)
+    && path.basename(logPath).toLowerCase() === "latest.log" && path.basename(path.dirname(logPath)).toLowerCase() === "logs"
+    ? path.resolve(path.dirname(logPath), "../schematics") : null;
+  if (source === "schematics") {
+    if (!gameSchematics) throw new Error("无法确认当前 Minecraft 窗口的 schematics 目录");
+    return [gameSchematics];
+  }
   if (directory !== undefined && directory !== null) return [path.resolve(String(directory))];
-  const configured = process.env.MC_AI_BLUEPRINT_DIRS || process.env.MC_AI_BLUEPRINT_DIR;
+  const configured = controlMeEnv("BLUEPRINT_DIRS") || controlMeEnv("BLUEPRINT_DIR");
   const values = configured ? configured.split(path.delimiter).map((value) => value.trim()).filter(Boolean) : [DEFAULT_BLUEPRINT_DIR];
+  if (gameSchematics) values.push(gameSchematics);
   return [...new Set(values.map((value) => path.resolve(value)))];
 }
 
-function childPath(root, filename) {
-  const resolved = path.resolve(root, filename);
-  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) throw new Error("蓝图路径越界");
-  return resolved;
+function isWithin(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 
 function object(value, name) {
@@ -112,14 +120,16 @@ function normalizeRotation(value) {
 }
 
 /** Read a Litematica .litematic file into a bounded, server-approved target list. */
-export async function readLitematic(name, { directory, origin = { x: 0, y: 0, z: 0 }, rotation = 0, maxBlocks = DEFAULT_MAX_BLOCKS } = {}) {
+export async function readLitematic(name, { directory, window, source, subRegions, origin = { x: 0, y: 0, z: 0 }, rotation = 0, maxBlocks = DEFAULT_MAX_BLOCKS } = {}) {
   const filename = safeBlueprintName(name);
-  const roots = blueprintDirectories(directory);
+  const roots = blueprintDirectories(directory, window, source);
   let file;
   let info;
   for (const root of roots) {
-    const candidate = childPath(root, filename);
     try {
+      const realRoot = await realpath(root);
+      const candidate = await realpath(path.resolve(realRoot, filename));
+      if (!isWithin(realRoot, candidate)) throw new Error("蓝图路径越界");
       const candidateInfo = await stat(candidate);
       if (!candidateInfo.isFile()) continue;
       file = candidate;
@@ -129,12 +139,14 @@ export async function readLitematic(name, { directory, origin = { x: 0, y: 0, z:
       if (error?.code !== "ENOENT") throw error;
     }
   }
-  if (!file || !info) throw new Error(`找不到蓝图：${filename}（已搜索：${roots.join("；")}）。请设置 MC_AI_BLUEPRINT_DIR 或 MC_AI_BLUEPRINT_DIRS 指向 .litematic 所在目录`);
+  if (!file || !info) throw new Error(`找不到蓝图：${filename}（已搜索：${roots.join("；")}）。请设置 CONTROLME_BLUEPRINT_DIR 或 CONTROLME_BLUEPRINT_DIRS 指向 .litematic 所在目录`);
   if (!info.isFile()) throw new Error("蓝图路径不是文件");
   if (info.size > MAX_FILE_BYTES) throw new Error(`蓝图文件不能超过 ${MAX_FILE_BYTES / 1024 / 1024} MB`);
   const parsed = await nbt.parse(await readFile(file));
   const simple = object(nbt.simplify(parsed.parsed), "Litematic 根节点");
   const regions = object(simple.Regions, "Litematic Regions");
+  const placementRegions = subRegions && new Map(subRegions.map((region) => [region.name, region]));
+  if (placementRegions && Object.keys(regions).length !== placementRegions.size) throw new Error("投影子区域与原理图文件不一致");
   const anchor = coordinates(origin, "origin");
   const turn = normalizeRotation(rotation);
   const limit = integer(maxBlocks, "maxBlocks");
@@ -146,6 +158,13 @@ export async function readLitematic(name, { directory, origin = { x: 0, y: 0, z:
     const region = object(regions[regionName], `Regions.${regionName}`);
     const position = coordinates(region.Position, `Regions.${regionName}.Position`);
     const size = coordinates(region.Size, `Regions.${regionName}.Size`);
+    if (placementRegions) {
+      const placed = placementRegions.get(regionName);
+      if (placed?.enabled !== true || placed.rotation !== "NONE" || placed.mirror !== "NONE"
+        || ["x", "y", "z"].some((axis) => placed.relativePosition?.[axis] !== position[axis])) {
+        throw new Error("投影包含移动、旋转、镜像或禁用的子区域，当前施工工具无法按此投影打印");
+      }
+    }
     const width = Math.abs(size.x);
     const height = Math.abs(size.y);
     const depth = Math.abs(size.z);
@@ -157,16 +176,15 @@ export async function readLitematic(name, { directory, origin = { x: 0, y: 0, z:
     const palette = paletteRaw.map((entry, index) => paletteBlock(entry, index, regionName));
     const words = longWords(region.BlockStates || []);
     const bits = Math.max(2, Math.ceil(Math.log2(palette.length)));
+    const regionOrigin = absoluteRegionOrigin(position, size);
     for (let y = 0; y < height; y += 1) {
       for (let z = 0; z < depth; z += 1) {
         for (let x = 0; x < width; x += 1) {
           const paletteEntry = palette[paletteIndex(words, x + z * width + y * width * depth, bits)];
           if (!paletteEntry || paletteEntry.id.endsWith(":air") || paletteEntry.id === "minecraft:cave_air" || paletteEntry.id === "minecraft:void_air") continue;
           if (targets.length >= limit) throw new Error(`蓝图方块数量超过 maxBlocks=${limit}`);
-          const local = { x: size.x < 0 ? -x - 1 : x, y: size.y < 0 ? -y - 1 : y, z: size.z < 0 ? -z - 1 : z };
-          const regionOrigin = absoluteRegionOrigin(position, size);
-          const rotated = rotate(regionOrigin.x + local.x, regionOrigin.z + local.z, turn);
-          const target = { x: anchor.x + rotated.x, y: anchor.y + regionOrigin.y + local.y, z: anchor.z + rotated.z };
+          const rotated = rotate(regionOrigin.x + x, regionOrigin.z + z, turn);
+          const target = { x: anchor.x + rotated.x, y: anchor.y + regionOrigin.y + y, z: anchor.z + rotated.z };
           targets.push({ ...target, blockId: paletteEntry.id, blockState: paletteEntry.state, region: regionName });
           materials.set(paletteEntry.id, (materials.get(paletteEntry.id) || 0) + 1);
         }
@@ -185,30 +203,37 @@ export async function readLitematic(name, { directory, origin = { x: 0, y: 0, z:
   };
 }
 
-export async function listLitematicNames({ directory, limit = 200 } = {}) {
-  const roots = blueprintDirectories(directory);
+export async function listLitematicNames({ directory, window, fileName, limit = 200 } = {}) {
+  const roots = blueprintDirectories(directory, window);
+  const filter = fileName ? path.posix.basename(safeBlueprintName(fileName)).toLowerCase() : null;
   const files = new Set();
   const max = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 1000) : 200;
   for (const root of roots) {
-    let entries;
-    try {
-      entries = await readdir(root, { withFileTypes: true });
-    } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !/\.litematic$/iu.test(entry.name)) continue;
+    const pending = [""];
+    while (pending.length && files.size < max) {
+      const folder = pending.pop();
+      let entries;
       try {
-        files.add(safeBlueprintName(entry.name));
-      } catch {
-        // Ignore files that cannot pass the same backend name policy as builds.
+        entries = await readdir(path.join(root, folder), { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") continue;
+        throw error;
       }
-      if (files.size >= max) break;
+      for (const entry of entries) {
+        const relative = folder ? folder + "/" + entry.name : entry.name;
+        if (entry.isDirectory()) pending.push(relative);
+        if (!entry.isFile() || !/\.litematic$/iu.test(entry.name) || (filter && entry.name.toLowerCase() !== filter)) continue;
+        try {
+          files.add(safeBlueprintName(relative));
+        } catch {
+          // The listing and reader accept the same file paths.
+        }
+        if (files.size >= max) break;
+      }
     }
     if (files.size >= max) break;
   }
   return { directories: roots, files: [...files].sort((a, b) => a.localeCompare(b, "zh-CN")) };
 }
 
-export { DEFAULT_BLUEPRINT_DIR, DEFAULT_MAX_BLOCKS, safeBlueprintName, BLUEPRINT_NAME_PATTERN, blueprintDirectories };
+export { DEFAULT_BLUEPRINT_DIR, DEFAULT_MAX_BLOCKS, safeBlueprintName, blueprintDirectories };

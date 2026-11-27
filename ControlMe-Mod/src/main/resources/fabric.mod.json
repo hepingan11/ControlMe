@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "controlme",
+  "version": "${version}",
+  "name": "ControlMe",
+  "description": "Provides a loopback API for the ControlMe control console.",
+  "authors": ["ControlMe"],
+  "environment": "client",
+  "mixins": ["controlme.mixins.json"],
+  "entrypoints": {
+    "client": [
+      "com.controlme.mod.ControlMeClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "fabric-rendering-v1": ">=${renderingVersion}",
+    "minecraft": "${minecraftVersion}",
+    "java": ">=25"
+  },
+  "suggests": {
+    "plasmovoice": ">=2.2.0-beta.2"
+  }
+}

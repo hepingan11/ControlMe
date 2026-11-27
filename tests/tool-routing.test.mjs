@@ -6,8 +6,8 @@ import { serializeToolResult } from "../src/core/minecraft-model-context.mjs";
 import { ToolRegistry } from "../src/core/tool-registry.mjs";
 
 const window = { id: "test-window" };
-const readTools = ["minecraft_observe", "minecraft_inventory", "minecraft_scan_blocks", "minecraft_recipes", "minecraft_blueprints", "minecraft_build_status"];
-const writeTools = ["minecraft_craft", "minecraft_chop_tree", "minecraft_build_blueprint", "minecraft_break_block", "minecraft_command"];
+const readTools = ["minecraft_observe", "minecraft_inventory", "minecraft_scan_blocks", "minecraft_recipes", "minecraft_blueprints", "minecraft_litematica_placements", "minecraft_build_status"];
+const writeTools = ["minecraft_craft", "minecraft_chop_tree", "minecraft_build_blueprint", "minecraft_move_to", "minecraft_break_block", "minecraft_place_block", "minecraft_command", "minecraft_explore_for_ore"];
 const expansionTool = "minecraft_request_tools";
 
 function fixture() {
@@ -16,6 +16,12 @@ function fixture() {
   for (const name of [...readTools, ...writeTools, "minecraft_tasks"]) {
     registry.register({ name, description: name, readOnly: readTools.includes(name), handler: () => { invoked.push(name); return { ok: true }; } });
   }
+  registry.register({
+    name: "minecraft_mining",
+    description: "mining",
+    parameters: { type: "object", properties: { action: { enum: ["start", "status"] } }, required: ["action"] },
+    handler: ({ action }) => { invoked.push(action); return { ok: true }; },
+  });
   const service = new AutoReplyService({ toolRegistry: registry });
   service.config = { ...DEFAULT_CONFIG, apiKey: "mock-key", maxToolRounds: 4 };
   return { service, registry, invoked };
@@ -59,6 +65,66 @@ test("unoffered tools and unrequested task mutations are rejected before invokin
   };
   await service.generateReply("看看背包和任务进度", window);
   assert.deepEqual(invoked, ["minecraft_inventory"]);
+});
+
+test("live projection queries use a read-only tool in both execution modes", async () => {
+  const { service, registry, invoked } = fixture();
+  for (const question of ["看看游戏里已放置的投影", "当前选中的原理图放置在哪", "Where did I place the schematic?"]) {
+    assert.deepEqual(routed(registry, question), ["minecraft_litematica_placements"]);
+  }
+  assert.ok(routed(registry, "放置一块石头").includes("minecraft_place_block"));
+  const printing = routed(registry, "开始打印建造它");
+  assert.ok(printing.includes("minecraft_litematica_placements") && printing.includes("minecraft_build_blueprint"));
+
+  service.requestModel = async (state, definitions) => {
+    assert.deepEqual(definitions.map(({ function: tool }) => tool.name), ["minecraft_litematica_placements"]);
+    if (!state.messages.some(({ role }) => role === "tool")) {
+      return { choices: [{ message: { tool_calls: [call("placement-query", "minecraft_litematica_placements")] } }] };
+    }
+    return { choices: [{ message: { content: "已查看投影" } }] };
+  };
+  await service.generateReply("看看游戏里已放置的投影", window);
+  assert.deepEqual(invoked.splice(0), ["minecraft_litematica_placements"]);
+
+  service.config.executionMode = "commands";
+  let rounds = 0;
+  service.requestModel = async (state) => {
+    assert.match(JSON.stringify(state.messages[0]), /Allowed primitive commands: litematica_placements\./u);
+    const commands = rounds++ === 0 ? [{ op: "litematica_placements", args: {} }, { op: "place_block", args: {} }] : [];
+    return { choices: [{ message: { content: JSON.stringify({ commands, reply: "已查看投影" }) } }] };
+  };
+  await service.generateReply("看看游戏里已放置的投影", window);
+  assert.deepEqual(invoked, ["minecraft_litematica_placements"]);
+});
+
+test("mining questions use the job tool and status requests cannot trigger mining in either mode", async () => {
+  const { service, registry, invoked } = fixture();
+  assert.deepEqual(routed(registry, "请挖掉铁矿"), ["minecraft_mining"]);
+  assert.deepEqual(routed(registry, "怎么挖矿"), []);
+  const status = createToolRouting("查看挖矿进度", registry).round();
+  assert.deepEqual(status.definitions[0].function.parameters.properties.action.enum, ["status"]);
+  const otherStatus = createToolRouting("铁矿挖完了吗？", registry).round();
+  assert.deepEqual(otherStatus.definitions[0].function.parameters.properties.action.enum, ["status"]);
+  assert.match(status.check({ name: "minecraft_mining" }, { action: "start" }).executionError, /未授权/u);
+  for (const name of ["minecraft_scan_blocks", "minecraft_move_to", "minecraft_break_block", "minecraft_explore_for_ore"]) {
+    assert.match(status.check({ name }, {}).executionError, /未获本轮授权/u);
+  }
+
+  service.config.executionMode = "commands";
+  service.requestModel = async (state) => {
+    assert.match(JSON.stringify(state.messages[0]), /Allowed primitive commands: mining\./u);
+    if (state.messages.length === 2) return { choices: [{ message: { content: JSON.stringify({
+      commands: [
+        { op: "break_block", args: {} },
+        { op: "mining", args: { action: "start" } },
+        { op: "mining", args: { action: "status" } },
+      ],
+    }) } }] };
+    assert.match(state.messages.at(-1).content, /本轮未授权该挖矿操作/u);
+    return { choices: [{ message: { content: '{"reply":"已查看挖矿进度。"}' } }] };
+  };
+  await service.generateReply("查看挖矿进度", window);
+  assert.deepEqual(invoked, ["status"]);
 });
 
 test("the one-shot expansion makes only the chosen read-only tools callable next round", async () => {
@@ -116,12 +182,16 @@ test("request tracing reports measured bytes of the actual provider payload", as
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
   let actual;
+  let attempts = 0;
   globalThis.fetch = async (_url, options) => {
     actual = options.body;
+    if (attempts++ === 0) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
     return Response.json({ choices: [{ message: { content: "你好！" } }], usage: { prompt_tokens: 123 } });
   };
-  await service.processChatEvent({ time: "12:00:00", text: "<Alex> @MinecraftAI 你好" });
+  await service.processChatEvent({ time: "12:00:00", text: "<Alex> @ControlMe 你好" });
   const trace = service.traces.get(service.traces.list()[0].id);
+  assert.equal(attempts, 2);
+  assert.ok(trace.events.some(({ type }) => type === "model.retry"));
   const { data } = trace.events.find(({ type }) => type === "model.request");
   assert.equal(data.requestBytes, Buffer.byteLength(actual));
   assert.equal(data.toolCount, 0);

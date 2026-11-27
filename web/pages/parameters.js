@@ -5,6 +5,8 @@ export function createPage(root) {
   const horizontal = form.querySelector('[name="radius"]');
   const vertical = form.querySelector('[name="verticalRadius"]');
   const throughWall = form.querySelector('[name="allowThroughWallMining"]');
+  const directMining = form.querySelector('[name="directOreMining"]');
+  const oreMaxBlocksInput = form.querySelector('[name="oreMaxBlocks"]');
   const save = form.querySelector('[type="submit"]');
   const status = root.querySelector("#scanRangeStatus");
   let loaded = false;
@@ -12,7 +14,7 @@ export function createPage(root) {
   let dirty = false;
 
   function updateControls() {
-    horizontal.disabled = vertical.disabled = throughWall.disabled = save.disabled = !loaded || busy;
+    horizontal.disabled = vertical.disabled = throughWall.disabled = directMining.disabled = oreMaxBlocksInput.disabled = save.disabled = !loaded || busy;
   }
 
   async function request(options) {
@@ -22,10 +24,13 @@ export function createPage(root) {
     return data;
   }
 
-  function render({ range, limits, allowThroughWallMining }) {
+  function render({ range, limits, allowThroughWallMining, directOreMining, oreMaxBlocks, oreMaxBlocksLimit }) {
     horizontal.value = String(range.radius);
     vertical.value = String(range.verticalRadius);
     throughWall.checked = allowThroughWallMining === true;
+    directMining.checked = directOreMining === true;
+    oreMaxBlocksInput.value = String(oreMaxBlocks);
+    oreMaxBlocksInput.setAttribute("max", String(oreMaxBlocksLimit));
     horizontal.setAttribute("max", String(limits.radius));
     vertical.setAttribute("max", String(limits.verticalRadius));
     root.querySelector("#scanHorizontalLimit").textContent = "X、Z 轴各向两侧扩展 1–" + limits.radius + " 格。";
@@ -40,12 +45,20 @@ export function createPage(root) {
   horizontal.addEventListener("input", markDirty);
   vertical.addEventListener("input", markDirty);
   throughWall.addEventListener("change", markDirty);
+  directMining.addEventListener("change", markDirty);
+  oreMaxBlocksInput.addEventListener("input", markDirty);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!loaded || busy) return;
+    if (oreMaxBlocksInput.value.trim() === "") {
+      status.textContent = "请输入最大挖掘方块数";
+      return;
+    }
     const values = {
       range: { radius: Number(horizontal.value), verticalRadius: Number(vertical.value) },
       allowThroughWallMining: throughWall.checked,
+      directOreMining: directMining.checked,
+      oreMaxBlocks: Number(oreMaxBlocksInput.value),
     };
     busy = true;
     updateControls();

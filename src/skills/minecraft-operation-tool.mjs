@@ -18,6 +18,7 @@ export function registerOperationTool(registry, { name, description, parameters,
         await taskState.update(task.id, {
           status: cancelled ? "cancelled" : result.ok === false ? "failed" : "succeeded", finishedAt: new Date().toISOString(),
           progress: { ...taskState.get(task.id).progress, state: live.state, changed: live.changed,
+            ...(kind === "combat" ? { target: live.target, targets: live.targets, defeatedCount: live.defeatedCount, strikes: live.strikes, shots: live.shots, blocksRaised: live.blocksRaised, weapon: live.weapon, message: live.message } : {}),
             ...(live.assisted ? { assisted: true, temporaryBlockId: live.temporaryBlockId, remainingPillarBlocks: live.remainingPillarBlocks } : {}),
             ...(live.produced === undefined ? {} : { produced: live.produced, requestedQuantity: live.requestedQuantity, recoveryRequired: live.recoveryRequired }) },
           failure: result.ok === false ? { failed: !cancelled, retryable: false, score: 0, reason: result.executionError } : null,

@@ -107,7 +107,7 @@ test("独立页面仅挂载自身内容，按需请求且保留草稿", async (t
     assert.ok(h.document.getElementById(id), page);
     assert.equal(h.document.querySelectorAll("#routeOutlet > .route-page").length, 1);
     assert.equal(h.document.querySelector(".hero-card"), null);
-    assert.equal(h.document.title, `Minecraft AI · ${routes.find((route) => route.page === page).title}`);
+    assert.equal(h.document.title, `ControlMe · ${routes.find((route) => route.page === page).title}`);
     assert.equal(h.document.querySelector('[aria-current="page"]').getAttribute("href"), `/${page}`);
     const calls = h.requests.slice(start).filter((item) => item.url.startsWith("/api/"));
     if (page !== "chat") assert.ok(calls.every((item) => !item.url.startsWith("/api/chat")), page);
@@ -128,31 +128,41 @@ test("独立页面仅挂载自身内容，按需请求且保留草稿", async (t
   for (const route of routes) assert.equal(h.requests.filter((item) => item.url === `/pages/${route.page}.html`).length, 1, "templates should be cached");
 });
 
-test("参数页读取并保存扫描范围和穿墙挖掘开关", async (t) => {
+test("参数页读取并保存扫描范围和采矿开关", async (t) => {
   const limits = { radius: 64, verticalRadius: 32 };
   let saved;
   const h = await harness(t, { url: "/parameters", respond: (url, options) => {
     if (url !== "/api/parameters") return;
     if (options?.method === "PUT") saved = JSON.parse(options.body);
-    return json({ ok: true, limits, range: saved?.range ?? limits, allowThroughWallMining: saved?.allowThroughWallMining ?? false });
+    return json({ ok: true, limits, range: saved?.range ?? limits, allowThroughWallMining: saved?.allowThroughWallMining ?? false,
+      directOreMining: saved?.directOreMining ?? false, oreMaxBlocks: saved?.oreMaxBlocks ?? 64, oreMaxBlocksLimit: 512 });
   } });
   await h.router.start();
   const form = h.document.querySelector("#scanRangeForm");
   const horizontal = form.querySelector('[name="radius"]');
   const vertical = form.querySelector('[name="verticalRadius"]');
   const throughWall = form.querySelector('[name="allowThroughWallMining"]');
+  const direct = form.querySelector('[name="directOreMining"]');
+  const maxBlocks = form.querySelector('[name="oreMaxBlocks"]');
   assert.equal(horizontal.value, "64");
   assert.equal(vertical.getAttribute("max"), "32");
   assert.equal(throughWall.checked, false);
+  assert.equal(direct.checked, false);
+  assert.equal(maxBlocks.value, "64");
+  assert.equal(maxBlocks.getAttribute("max"), "512");
   horizontal.value = "24";
   vertical.value = "12";
   throughWall.checked = true;
+  direct.checked = true;
+  maxBlocks.value = "0";
   horizontal.dispatchEvent(new h.window.Event("input"));
   await h.router.refresh({ polling: true });
   assert.equal(horizontal.value, "24");
   form.dispatchEvent(new h.window.Event("submit", { cancelable: true }));
   await until(() => h.document.querySelector("#scanRangeStatus").textContent.includes("已保存"));
-  assert.deepEqual(saved, { range: { radius: 24, verticalRadius: 12 }, allowThroughWallMining: true });
+  assert.deepEqual(saved, { range: { radius: 24, verticalRadius: 12 }, allowThroughWallMining: true, directOreMining: true, oreMaxBlocks: 0 });
+  assert.equal(maxBlocks.value, "0");
+  assert.equal(direct.checked, true);
 });
 
 test("世界状态绘制实体、脚下切片与快捷栏，切换窗口后丢弃旧响应", async (t) => {
@@ -275,10 +285,12 @@ test("模板加载失败可重试，多窗口发消息要求先选择且保留�
 test("顶部窗口显式切换时同步自动回复，恢复浏览器选择时等待确认", async (t) => {
   let configuredId = "offline-window";
   let savedWindowId = "window-a";
+  let windows = [{ id: "window-a" }, { id: "window-b" }];
+  let chatError;
   const updates = [];
   const h = await harness(t, { url: "/unknown-route", respond: (url, options) => {
     if (url === "/api/status") return json({ ok: true, directApiAvailable: true,
-      windows: [{ id: "window-a" }, { id: "window-b" }], automation: { config: { windowId: configuredId } } });
+      windows, automation: { config: { enabled: true, windowId: configuredId }, status: { chatError } } });
     if (url !== "/api/automation/config" || options?.method !== "PUT") return;
     const body = JSON.parse(options.body);
     updates.push(body);
@@ -316,6 +328,13 @@ test("顶部窗口显式切换时同步自动回复，恢复浏览器选择时�
   await until(() => applyButton.hidden && updates.length === 2);
   assert.deepEqual(updates[1], { windowId: "window-b" });
   assert.equal(savedWindowId, "window-b");
+
+  windows = [{ id: "window-a" }];
+  chatError = "未找到唯一匹配的伴侣账号窗口";
+  h.document.querySelector("#refreshButton").click();
+  await until(() => !applyButton.hidden);
+  assert.match(h.document.querySelector("#connectionText").textContent, /自动回复未监听/u);
+  assert.equal(updates.length, 2);
 });
 
 test("设置页跟随全局窗口，保存和语音检查使用当前选择", async (t) => {
@@ -365,38 +384,61 @@ test("设置页跟随全局窗口，保存和语音检查使用当前选择", as
   assert.equal(h.state.automation.config.windowId, "window-b");
 });
 
-test("设置页回显、保留并提交指令白名单，清空列表不会恢复默认授权", async (t) => {
+test("设置页切换指令模式，保留两份草稿并提交各自的名单", async (t) => {
   const saved = [];
-  const h = await harness(t, { url: "/settings", respond: async (url, options) => {
-    if (url !== "/api/automation/config" || options?.method !== "PUT") return;
+  let config = normalizeConfig({ commandWhitelist: ["/tpa"] });
+  const respond = async (url, options) => {
+    if (url !== "/api/automation/config") return;
+    if (options?.method !== "PUT") return json({ ok: true, config, status: {} });
     const payload = JSON.parse(options.body);
     try {
-      const config = normalizeConfig(payload);
-      saved.push(config.commandWhitelist);
+      config = normalizeConfig(payload, config);
+      saved.push(config);
       return json({ ok: true, config, status: {} });
     } catch (error) { return json({ ok: false, error: error.message }, 400); }
-  } });
+  };
+  const h = await harness(t, { url: "/settings", respond });
   await h.router.start();
-  assert.equal(h.document.querySelector("#commandWhitelist").value, "/tpa");
-  h.document.querySelector("#commandWhitelist").value = "/HOME\n/tpa\n/home";
+  const $ = (selector) => h.document.querySelector(selector);
+  const setMode = (mode) => {
+    $("#commandPolicyMode").value = mode;
+    $("#commandPolicyMode").dispatchEvent(new h.window.Event("change"));
+  };
+  assert.equal($("#commandPolicyMode").value, "whitelist");
+  assert.equal($("#commandBlacklistField").hidden, true);
+  assert.equal($("#commandWhitelist").value, "/tpa");
+  $("#commandWhitelist").value = "/HOME\n/tpa\n/home";
+  setMode("blacklist");
+  assert.equal($("#commandWhitelistField").hidden, true);
+  assert.equal($("#commandBlacklistField").hidden, false);
+  $("#commandBlacklist").value = "/OP，/op\n/stop";
   await h.router.refresh({ polling: true });
   await h.router.navigate("/chat");
   await h.router.navigate("/settings");
-  assert.equal(h.document.querySelector("#commandWhitelist").value, "/HOME\n/tpa\n/home");
-  const submit = () => h.document.querySelector("#automationForm").dispatchEvent(new h.window.Event("submit", { cancelable: true }));
+  assert.equal($("#commandPolicyMode").value, "blacklist");
+  assert.equal($("#commandWhitelist").value, "/HOME\n/tpa\n/home");
+  assert.equal($("#commandBlacklist").value, "/OP，/op\n/stop");
+  const submit = () => $("#automationForm").dispatchEvent(new h.window.Event("submit", { cancelable: true }));
   submit();
-  await until(() => h.document.querySelector("#automationSaveStatus").textContent === "已保存");
-  assert.deepEqual(saved[0], ["/home", "/tpa"]);
-  assert.equal(h.document.querySelector("#commandWhitelist").value, "/home\n/tpa");
-  h.document.querySelector("#commandWhitelist").value = "";
+  await until(() => $("#automationSaveStatus").textContent === "已保存");
+  assert.equal(saved[0].commandPolicyMode, "blacklist");
+  assert.deepEqual(saved[0].commandWhitelist, ["/home", "/tpa"]);
+  assert.deepEqual(saved[0].commandBlacklist, ["/op", "/stop"]);
+  assert.equal($("#commandBlacklist").value, "/op\n/stop");
+  setMode("whitelist");
+  assert.equal($("#commandWhitelist").value, "/home\n/tpa");
+  $("#commandWhitelist").value = "";
   submit();
-  await until(() => saved.length === 2 && h.document.querySelector("#automationSaveStatus").textContent === "已保存");
-  assert.deepEqual(saved[1], []);
+  await until(() => saved.length === 2 && $("#automationSaveStatus").textContent === "已保存");
+  assert.equal(saved[1].commandPolicyMode, "whitelist");
+  assert.deepEqual(saved[1].commandWhitelist, []);
+  assert.deepEqual(saved[1].commandBlacklist, ["/op", "/stop"]);
   await h.router.refresh({ polling: true });
-  assert.equal(h.document.querySelector("#commandWhitelist").value, "");
-  h.document.querySelector("#commandWhitelist").value = "/tpa invalid-arguments";
+  assert.equal($("#commandWhitelist").value, "");
+  setMode("blacklist");
+  $("#commandBlacklist").value = "/op invalid-arguments";
   submit();
-  await until(() => h.document.querySelector("#automationSaveStatus").textContent.includes("白名单"));
+  await until(() => $("#automationSaveStatus").textContent.includes("黑名单"));
   assert.equal(saved.length, 2);
 });
 
@@ -588,12 +630,12 @@ test("后端提供已知路由与模块，缺失资源及接口保持 404", asyn
   await once(probe, "listening");
   const port = probe.address().port;
   await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  const child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_DASHBOARD_HOST: "127.0.0.1", MC_AI_REGISTRY_DIR: directory,
-      MC_AI_CONFIG_PATH: path.join(directory, "config.json"), MC_AI_TASKS_PATH: path.join(directory, "tasks.json"),
-      MC_AI_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(directory, "experience.json"),
-      MC_LOG_PATH: path.join(directory, "missing.log"), MC_AI_TRACES_DIR: path.join(directory, "traces") },
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_DASHBOARD_HOST: "127.0.0.1", CONTROLME_REGISTRY_DIR: directory,
+      CONTROLME_CONFIG_PATH: path.join(directory, "config.json"), CONTROLME_TASKS_PATH: path.join(directory, "tasks.json"),
+      CONTROLME_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(directory, "experience.json"),
+      CONTROLME_LOG_PATH: path.join(directory, "missing.log"), CONTROLME_TRACES_DIR: path.join(directory, "traces") },
   });
   t.after(async () => {
     if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
@@ -601,6 +643,17 @@ test("后端提供已知路由与模块，缺失资源及接口保持 404", asyn
   });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const get = (route, options) => fetch(`http://127.0.0.1:${port}${route}`, options);
+  const duplicate = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
+    cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_DASHBOARD_HOST: "127.0.0.1" },
+  });
+  t.after(() => { if (duplicate.exitCode === null) duplicate.kill(); });
+  let duplicateError = "";
+  duplicate.stderr.setEncoding("utf8").on("data", (chunk) => { duplicateError += chunk; });
+  const [duplicateExit] = await once(duplicate, "close", { signal: AbortSignal.timeout(5000) });
+  assert.equal(duplicateExit, 1);
+  assert.ok(duplicateError.includes(`端口 127.0.0.1:${port} 已被占用`));
+  assert.doesNotMatch(duplicateError, /Unhandled 'error' event/u);
   for (const route of ["/", "/index.html", ...routes.flatMap((route) => [route.path, `${route.path}/?refresh=1`])]) {
     const response = await get(route);
     assert.equal(response.status, 200, route);

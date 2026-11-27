@@ -1,10 +1,10 @@
 {
-  "name": "minecraft-ai-dashboard",
+  "name": "controlme",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node minecraft-dashboard.mjs",
-    "dev": "node --watch minecraft-dashboard.mjs",
+    "start": "node ControlMe-dashboard.mjs",
+    "dev": "node --watch ControlMe-dashboard.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

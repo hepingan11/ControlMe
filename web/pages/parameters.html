@@ -14,9 +14,20 @@
       </label>
     </div>
     <p class="model-profile-help scan-range-help">适用于方块扫描、自动砍树和寻矿。各工具可按需使用更小范围，扫描仅覆盖已加载的区块。</p>
+    <div class="form-grid">
+      <label>
+        <span>最大挖掘方块数</span>
+        <input name="oreMaxBlocks" type="number" min="0" step="1" required disabled aria-describedby="oreMaxBlocksHelp" />
+        <small id="oreMaxBlocksHelp">自动寻矿的矿石和开路方块合计。填 0 表示不限数量，保存后对新任务生效。</small>
+      </label>
+    </div>
     <label class="switch-row mining-visibility-setting">
       <span><strong>开启穿墙挖掘</strong><small>允许挖掘交互范围内被遮挡的方块。多人服务器仍可拒绝操作。</small></span>
       <input name="allowThroughWallMining" type="checkbox" role="switch" disabled />
+    </label>
+    <label class="switch-row mining-visibility-setting">
+      <span><strong>暴力挖矿</strong><small>自动寻矿按路线长度选路，使用合适的工具挖开路径上的方块。</small></span>
+      <input name="directOreMining" type="checkbox" role="switch" disabled />
     </label>
     <div class="settings-actions">
       <button class="primary-button" type="submit" disabled>保存参数</button>

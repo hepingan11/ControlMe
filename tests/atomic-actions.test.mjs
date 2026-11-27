@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
@@ -31,6 +31,11 @@ async function fakeMod(t, { hold = false, state = "completed", assisted = false 
     requests.push({ path: req.url, body });
     let value = { ok: true };
     if (req.url === "/health") value = { ok: true, connected: true };
+    else if (req.url === "/litematica/placements") {
+      assert.equal(req.method, "GET");
+      value = { ok: true, dimension, selectedId: "placement-id",
+        placements: [{ id: "placement-id", fileName: "圣诞树.litematic", origin: target }] };
+    }
     else if (req.url === "/blocks/scan") value = { ok: true, dimension, blocks: [{ ...target, blockId: "minecraft:iron_ore", visible: true, inReach: moved }] };
     else if (req.url === "/inventory") value = { ok: true, items: [{ itemId: "minecraft:iron_pickaxe", count: 1 }, ...(mined ? [{ itemId: "minecraft:raw_iron", count: 1 }] : [])] };
     else if (["/move/start", "/blocks/break", "/blocks/place"].includes(req.url)) {
@@ -162,6 +167,13 @@ test("atomic completion events do not interrupt the awaited tool that completed"
   source.publishObservation({ id: "one" }, { state: { move: { id: operationId, state: "safety_stop", active: false } } });
   const safetyStop = queue.recent(100).find((event) => event.type === "minecraft.task" && event.data.kind === "move" && event.data.current.state === "safety_stop");
   assert.equal(safetyStop.urgent, true);
+  for (const [kind, key] of [["move", "move"], ["block_action", "action"]]) {
+    source.publishObservation({ id: "one" }, { state: { [key]: { id: operationId, blueprintTaskId: "blueprint", state: "running", active: true } } });
+    source.publishObservation({ id: "one" }, { state: { [key]: { id: operationId, blueprintTaskId: "blueprint", state: "safety_stop", active: false } } });
+    const childStop = queue.recent(100).find((entry) => entry.type === "minecraft.task" && entry.data.kind === kind
+      && entry.data.current?.state === "safety_stop" && entry.data.current.blueprintTaskId === "blueprint");
+    assert.equal(childStop.urgent, false);
+  }
 });
 
 test("concurrent task updates persist safely and correlate observations by operation ID", async (t) => {
@@ -210,7 +222,7 @@ test("ReAct example: inventory -> scan -> move -> rescan -> break -> inventory -
   const queue = new EventQueue();
   const service = new AutoReplyService({ toolRegistry: registry, toolExecutor: new ToolExecutor({ registry }), eventQueue: queue });
   service.config = { ...DEFAULT_CONFIG, apiKey: "fake-model", maxToolRounds: 8 };
-  assert.equal(await service.generateReply("挖一块铁矿并检查背包", window), "背包已确认增加 1 个粗铁。");
+  assert.equal(await service.generateReply("扫描方块，走到坐标并破坏指定方块，检查背包", window), "背包已确认增加 1 个粗铁。");
   assert.equal(round, 7);
   assert.deepEqual(requests.map((r) => r.path), ["/inventory", "/blocks/scan", "/move/start", "/move/status", "/blocks/scan", "/blocks/break", "/blocks/status", "/inventory"]);
   assert.equal(queue.recent(100).filter((e) => e.type === "agent.tool_result").length, 6);
@@ -226,11 +238,11 @@ test("production dashboard exposes atomic tools and enforces window selection an
   probe.listen(0, "127.0.0.1"); await once(probe, "listening");
   const port = probe.address().port;
   await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  const child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_AI_REGISTRY_DIR: dir,
-      MC_AI_CONFIG_PATH: path.join(dir, "config.json"), MC_AI_TASKS_PATH: path.join(dir, "tasks.json"),
-      MC_AI_KNOWLEDGE_PATH: path.join(dir, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(dir, "experience.json") },
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_REGISTRY_DIR: dir,
+      CONTROLME_CONFIG_PATH: path.join(dir, "config.json"), CONTROLME_TASKS_PATH: path.join(dir, "tasks.json"),
+      CONTROLME_KNOWLEDGE_PATH: path.join(dir, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(dir, "experience.json") },
   });
   t.after(async () => { if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; } });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
@@ -242,6 +254,14 @@ test("production dashboard exposes atomic tools and enforces window selection an
   };
   const tools = (await api("/api/tools")).data.tools;
   assert.equal(tools.filter((tool) => ["minecraft_scan_blocks", "minecraft_move_to", "minecraft_break_block", "minecraft_place_block"].includes(tool.name)).length, 4);
+  const placementRoute = "/api/skills/minecraft_litematica_placements";
+  assert.equal(tools.find((tool) => tool.name === "minecraft_litematica_placements")?.readOnly, true);
+  assert.match((await api(placementRoute)).data.error, /多个/u);
+  const projection = await api(placementRoute + "?windowId=" + encodeURIComponent(window.id));
+  assert.equal(projection.status, 200);
+  assert.equal(projection.data.windowId, window.id);
+  assert.equal(projection.data.selectedId, projection.data.placements[0].id);
+  assert.equal(projection.data.placements[0].fileName, "圣诞树.litematic");
   assert.equal((await api("/api/skills/minecraft_scan_blocks")).status, 405);
   assert.match((await api("/api/skills/minecraft_scan_blocks", {})).data.error, /多个/u);
   assert.equal((await api("/api/skills/minecraft_scan_blocks", { windowId: window.id, radius: 100 })).status, 400);
@@ -270,15 +290,25 @@ test("production dashboard exposes atomic tools and enforces window selection an
   const breakArgs = { windowId: window.id, ...blockArgs };
   const lastBreak = () => requests.filter((request) => request.path === "/blocks/break").at(-1)?.body;
   assert.equal((await api(parameters)).data.allowThroughWallMining, false);
+  assert.equal((await api(parameters)).data.directOreMining, false);
+  assert.equal((await api(parameters)).data.oreMaxBlocks, 64);
+  for (const oreMaxBlocks of [-1, 1.5, 513, "0", null]) {
+    assert.equal((await api(parameters, { range, allowThroughWallMining: false, oreMaxBlocks }, "PUT")).status, 400);
+  }
+  assert.equal((await api(parameters, { range, allowThroughWallMining: false, oreMaxBlocks: 0 }, "PUT")).data.oreMaxBlocks, 0);
+  assert.equal((await api(parameters, { range, allowThroughWallMining: false, directOreMining: "true" }, "PUT")).status, 400);
   assert.equal((await api(parameters, { range, allowThroughWallMining: "true" }, "PUT")).status, 400);
   assert.equal((await api(breakRoute, { ...breakArgs, allowThroughWallMining: true })).status, 400);
   assert.equal(lastBreak(), undefined);
   assert.equal((await api(breakRoute, breakArgs)).status, 200);
   assert.equal(lastBreak().allowThroughWallMining, undefined);
-  assert.equal((await api(parameters, { range, allowThroughWallMining: true }, "PUT")).data.allowThroughWallMining, true);
+  assert.equal((await api(parameters, { range, allowThroughWallMining: true, directOreMining: true }, "PUT")).data.directOreMining, true);
   assert.equal((await api(breakRoute, breakArgs)).status, 200);
   assert.equal(lastBreak().allowThroughWallMining, true);
   assert.equal((await api(breakRoute, { ...breakArgs, naturalLeaf: true })).status, 200);
   assert.equal(lastBreak().allowThroughWallMining, undefined);
-  assert.equal(JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")).allowThroughWallMining, true);
+  const saved = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8"));
+  assert.equal(saved.allowThroughWallMining, true);
+  assert.equal(saved.directOreMining, true);
+  assert.equal(saved.oreMaxBlocks, 0);
 });

@@ -1,10 +1,10 @@
-﻿import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { PROJECT_ROOT } from "./project-paths.mjs";
+import { PROJECT_ROOT, controlMeEnv } from "./project-paths.mjs";
 
 const ROOT = PROJECT_ROOT;
-const DEFAULT_PATH = process.env.MC_AI_TASKS_PATH?.trim() || path.join(ROOT, "data", "tasks.json");
+const DEFAULT_PATH = controlMeEnv("TASKS_PATH") || path.join(ROOT, "data", "tasks.json");
 const MAX_TASKS = 200;
 const TASK_ID_PATTERN = /^[a-zA-Z0-9_-]{1,100}$/u;
 const ACTIVE_STATES = new Set(["running", "equipping", "moving", "breaking", "waiting_target", "following", "holding", "pathfinding"]);
@@ -110,8 +110,8 @@ export class TaskStateStore {
     await write;
   }
 
-  async create({ id, kind, windowId = null, goal = {}, target = {}, params = {}, resumePolicy = "safe", maxAttempts = 3 } = {}) {
-    const task = normalizeTask({ id, kind, windowId, goal, target, params, resumePolicy, maxAttempts, status: "pending" });
+  async create({ id, kind, windowId = null, goal = {}, target = {}, params = {}, progress = {}, resumePolicy = "safe", maxAttempts = 3 } = {}) {
+    const task = normalizeTask({ id, kind, windowId, goal, target, params, progress, resumePolicy, maxAttempts, status: "pending" });
     if (this.tasks.has(task.id)) throw new Error(`任务已存在：${task.id}`);
     if (this.tasks.size >= MAX_TASKS) this.tasks.delete(this.tasks.keys().next().value);
     this.tasks.set(task.id, task);
@@ -156,13 +156,15 @@ export class TaskStateStore {
     const results = [];
     for (const task of this.tasks.values()) {
       if (task.windowId !== String(windowId)) continue;
-      if (["move", "block_action", "craft"].includes(task.kind)) {
-        const live = observation?.state?.[task.kind === "move" ? "move" : task.kind === "craft" ? "craft" : "action"];
+      if (["move", "block_action", "craft", "combat"].includes(task.kind)) {
+        const live = observation?.state?.[task.kind === "block_action" ? "action" : task.kind];
         // Terminal history cannot be revived by a stale snapshot or another operation.
         if (!["running", "pending"].includes(task.status) || !live || live.id !== task.progress.operationId) continue;
         const assessment = assessmentForState(live.state, live.message);
         task.progress = { ...task.progress, state: live.state, position: live.position, changed: live.changed };
         if (task.kind === "craft") task.progress = { ...task.progress, produced: live.produced, requestedQuantity: live.requestedQuantity, recoveryRequired: live.recoveryRequired };
+        if (task.kind === "combat") task.progress = { ...task.progress, target: live.target, strikes: live.strikes,
+          shots: live.shots, blocksRaised: live.blocksRaised, weapon: live.weapon, message: live.message };
         task.updatedAt = this.now(); task.lastEventId = eventId || task.lastEventId;
         if (!live.active) {
           task.status = live.state === "completed" ? "succeeded" : live.state === "cancelled" ? "cancelled" : "failed";
@@ -248,7 +250,7 @@ export class TaskStateStore {
         task.updatedAt = this.now();
         await this.persist();
       }
-      return { task: publicTask(task), result };
+      return { task: this.get(task.id) ?? publicTask(task), result };
     } catch (error) {
       task.status = "failed";
       task.failure = { failed: true, retryable: task.attempts < task.maxAttempts, score: 0, reason: error.message || String(error), category: "resume_error" };

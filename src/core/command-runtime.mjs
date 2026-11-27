@@ -23,10 +23,13 @@ export const COMMAND_TO_TOOL = Object.freeze({
   pillar: "minecraft_pillar",
   recipes: "minecraft_recipes",
   craft: "minecraft_craft",
+  combat_targets: "minecraft_combat_targets",
+  attack_entity: "minecraft_attack_entity",
+  stop_combat: "minecraft_stop_combat",
   mining: "minecraft_mining",
-  explore_for_ore: "minecraft_explore_for_ore",
   chop_tree: "minecraft_chop_tree",
   blueprints: "minecraft_blueprints",
+  litematica_placements: "minecraft_litematica_placements",
   build_blueprint: "minecraft_build_blueprint",
   build_status: "minecraft_build_status",
   build_stop: "minecraft_build_stop",
@@ -167,7 +170,8 @@ export function parseCommandEnvelope(raw, { registry, maxCommands = DEFAULT_MAX_
   return Object.freeze({ commands, reply, raw: clone(envelope) });
 }
 
-export function commandProtocolInstructions() {
+export function commandProtocolInstructions(allowedTools) {
+  const commands = allowedTools ? COMMANDS.filter((op) => allowedTools.has(COMMAND_TO_TOOL[op])) : COMMANDS;
   return [
     "You are operating Minecraft through a backend command stream. This JSON protocol overrides any request to answer with plain text while an action is still needed.",
     `When an action or live fact is needed, output only JSON in this shape: {"commands":[{"op":"observe","args":{}}],"reply":""}.`,
@@ -175,7 +179,7 @@ export function commandProtocolInstructions() {
     "Conditions use only JSON objects such as {\"path\":\"last.result.ok\",\"equals\":true}, {\"path\":\"vars.count\",\"gte\":8}, {\"and\":[...]}, {\"or\":[...]}, and {\"not\":{...}}.",
     "Reference earlier data with exact strings such as $vars.target, $last.result.position.x, or $results[0].result.state. Never invent a reference that has not been set or returned.",
     "When the task is complete or the user only asks a question, output {\"commands\":[],\"reply\":\"...\"}.",
-    `Allowed primitive commands: ${COMMANDS.join(", ")}. Allowed control commands: ${CONTROL_COMMANDS.join(", ")}. Do not output shell commands, JavaScript, Python, Markdown, or unknown operations.`,
+    `Allowed primitive commands: ${commands.join(", ") || "(none)"}. Allowed control commands: ${CONTROL_COMMANDS.join(", ")}. Do not output shell commands, JavaScript, Python, Markdown, or unknown operations.`,
     "Arguments, conditions, loop counts and variable references are checked by the backend. Never claim success without a successful command result.",
   ].join("\n");
 }

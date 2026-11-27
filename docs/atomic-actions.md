@@ -86,6 +86,6 @@ Content-Type: application/json
 
 示例经过 7 次模拟模型响应、6 次工具调用：背包 → 扫描 → 移动 → 重新扫描 → 挖掘 → 背包 → 模型最终回复。它验证编排和传输，不等于真实 Minecraft 中成功采矿。
 
-验证命令：`npm test`、`python minecraft-ai-mod/compile-manual.py`。编译后的 Mod 使用 `minecraft-ai-mod/package-manual.ps1` 打包为 `minecraft-ai-mod/build/libs/minecraft-ai-0.2.0.jar`。
+验证命令：`npm test`、`python ControlMe-Mod/compile-manual.py`。编译后的 Mod 使用 `ControlMe-Mod/package-manual.ps1` 打包为 `ControlMe-Mod/build/libs/ControlMe-0.3.0.jar`。
 
 替换客户端 Mod 后需完全退出并重启 Minecraft，同时重启 Node 控制台。尚未在真实世界执行破坏或放置；实际寻路、服务器采集限制和放置预测仍需要选定实例后做游戏内验收。

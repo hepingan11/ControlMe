@@ -52,7 +52,7 @@ async function fixture(context, chop) {
     traces: new ConversationTraces({ directory: path.join(directory, "traces") }),
     chatSender: async (selected, text) => messages.push({ window: selected.id, text }),
   });
-  service.config = { ...service.config, enabled: true, triggerName: "MinecraftAI", companionAccountId: account };
+  service.config = { ...service.config, enabled: true, triggerName: "ControlMe", companionAccountId: account };
   service.selectTargetWindow = async () => window;
   service.generateReply = async () => assert.fail("explicit collection should not call a model");
   const settle = async (selected = window) => {
@@ -63,12 +63,12 @@ async function fixture(context, chop) {
 }
 
 test("parses an explicit typed log target and validates quantity", () => {
-  assert.deepEqual(collectionRequest("<Alice> @MinecraftAI 请帮我采六个白桦原木", "MinecraftAI"), goal);
-  assert.match(collectionRequest("<Alice> @MinecraftAI 采 65 个白桦原木", "MinecraftAI").reply, /1 到 64/u);
-  assert.match(collectionRequest("<Alice> @MinecraftAI 采 6 个原木", "MinecraftAI").reply, /哪种/u);
-  assert.equal(collectionRequest("<Alice> @MinecraftAI 我已经采 6 个白桦原木", "MinecraftAI"), null);
-  assert.deepEqual(collectionRequest("<Alice> @MinecraftAI 砍64块金合欢木头", "MinecraftAI"), { itemId: "minecraft:acacia_log", quantity: 64 });
-  assert.deepEqual(collectionRequest("<Alice> @MinecraftAI 砍树", "MinecraftAI"), { itemId: null, quantity: 16 });
+  assert.deepEqual(collectionRequest("<Alice> @ControlMe 请帮我采六个白桦原木", "ControlMe"), goal);
+  assert.match(collectionRequest("<Alice> @ControlMe 采 65 个白桦原木", "ControlMe").reply, /1 到 64/u);
+  assert.match(collectionRequest("<Alice> @ControlMe 采 6 个原木", "ControlMe").reply, /哪种/u);
+  assert.equal(collectionRequest("<Alice> @ControlMe 我已经采 6 个白桦原木", "ControlMe"), null);
+  assert.deepEqual(collectionRequest("<Alice> @ControlMe 砍64块金合欢木头", "ControlMe"), { itemId: "minecraft:acacia_log", quantity: 64 });
+  assert.deepEqual(collectionRequest("<Alice> @ControlMe 砍树", "ControlMe"), { itemId: null, quantity: 16 });
 });
 
 test("unnumbered tree chopping pursues the default inventory gain across species", async (context) => {
@@ -79,7 +79,7 @@ test("unnumbered tree chopping pursues the default inventory gain across species
     inventory.oak += 12;
     return { ok: true };
   });
-  await service.processChatEvent({ text: "<Alice> @MinecraftAI 砍树", time: "10:00:00" });
+  await service.processChatEvent({ text: "<Alice> @ControlMe 砍树", time: "10:00:00" });
   await settle();
   assert.equal(taskState.list()[0].status, "succeeded");
   assert.match(messages.at(-1).text, /核验增加 16/u);
@@ -93,13 +93,13 @@ test("the same player can specify acacia immediately after a request for 64 logs
     inventory.acacia += 64;
     return { ok: true };
   });
-  const request = collectionRequest("@MinecraftAI 砍64块木头", "MinecraftAI");
-  const species = collectionRequest("@MinecraftAI 金合欢", "MinecraftAI");
-  await service.processChatEvent({ text: "<[Alice head]Alice> @MinecraftAI 砍64块木头", time: "10:00:00" });
+  const request = collectionRequest("@ControlMe 砍64块木头", "ControlMe");
+  const species = collectionRequest("@ControlMe 金合欢", "ControlMe");
+  await service.processChatEvent({ text: "<[Alice head]Alice> @ControlMe 砍64块木头", time: "10:00:00" });
   assert.match(messages.at(-1).text, /64/u);
   assert.equal(await goals.resolveRequest(window, species, { speaker: "Bob" }, account), null);
-  assert.equal(await goals.resolveRequest(window, species, { speaker: "Alice", recipient: "MinecraftAI" }, account), null);
-  await service.processChatEvent({ text: "<Alice> @MinecraftAI 金合欢", time: "10:00:01" });
+  assert.equal(await goals.resolveRequest(window, species, { speaker: "Alice", recipient: "ControlMe" }, account), null);
+  await service.processChatEvent({ text: "<Alice> @ControlMe 金合欢", time: "10:00:01" });
   await settle();
   assert.equal(taskState.list()[0].status, "succeeded");
   assert.match(messages.at(-1).text, /核验增加 64 个金合欢原木/u);
@@ -116,7 +116,7 @@ test("chat acknowledges a background goal and sends one verified result to the c
     inventory.birch += 6;
     return { ok: true };
   });
-  eventQueue.publish("chat.message", { chat: { text: "<Alice> @MinecraftAI 采 6 个白桦原木", time: "10:15:00" } }, { windowId: window.id });
+  eventQueue.publish("chat.message", { chat: { text: "<Alice> @ControlMe 采 6 个白桦原木", time: "10:15:00" } }, { windowId: window.id });
   await service.drainEvents();
   assert.deepEqual(messages.map(({ text }) => text), ["已接下采集目标：6 个白桦原木。有结果后我会汇报。"]);
   await settle();
@@ -243,7 +243,7 @@ test("a single-player collection stops before acting in a different save", async
   await assert.rejects(goals.resume(taskState.get(task.id), window), /已变更/u);
 });
 
-async function verifyDashboardCollection(context, { singlePlayer = false, mining = false } = {}) {
+async function verifyDashboardCollection(context, { singlePlayer = false, mining = false, modelMining = false } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "mc-collection-dashboard-"));
   const configPath = path.join(directory, "config.json");
   const companionLog = path.join(directory, "companion.log");
@@ -256,6 +256,8 @@ async function verifyDashboardCollection(context, { singlePlayer = false, mining
   const messages = [];
   const breaks = [];
   const scanKinds = [];
+  const modelRequests = [];
+  const { promise: allowBreak, resolve: releaseBreak } = Promise.withResolvers();
   let child;
   let count = 12;
   const mod = createServer(async (request, response) => {
@@ -264,7 +266,17 @@ async function verifyDashboardCollection(context, { singlePlayer = false, mining
     for await (const chunk of request) chunks.push(chunk);
     const args = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
     const reply = { ok: true };
-    if (["/state", "/health"].includes(request.url)) {
+    if (request.url === "/v1/chat/completions" && modelMining) {
+      modelRequests.push(args);
+      const modelCall = (id, params) => ({ id, type: "function", function: { name: "minecraft_mining", arguments: JSON.stringify(params) } });
+      const feedback = args.messages.filter(({ role }) => role === "tool").map(({ content }) => JSON.parse(content));
+      const message = feedback.length === 0 ? { tool_calls: [modelCall("start", {
+        action: "start", targetBlocks: [blockId, "minecraft:deepslate_iron_ore"], quantity: 8, taskId: "current",
+      })] }
+        : feedback.length === 1 ? { tool_calls: [modelCall("status", { action: "status", taskId: feedback[0].taskId })] }
+          : { content: "已启动寻矿，正在采集铁矿。" };
+      reply.choices = [{ message }];
+    } else if (["/state", "/health"].includes(request.url)) {
       const accountId = player ? "22222222-2222-4222-8222-222222222222" : account;
       const worldIdentity = singlePlayer && !player ? { localWorldId } : { serverAddress: "example.test" };
       Object.assign(reply, { connected: true, accountId, playerUuid: accountId, world: dimension, ...worldIdentity });
@@ -282,12 +294,14 @@ async function verifyDashboardCollection(context, { singlePlayer = false, mining
     else if (request.url === "/blocks/break") {
       if (!mining) assert.equal(args.treeHarvest, true);
       breaks.push({ player, itemId: args.expectedBlockId });
+      if (modelMining) await allowBreak;
       count += mining ? 8 : 1;
       reply.action = { id: String(count), active: false, state: "completed", changed: true };
     } else if (request.url === "/chat") messages.push({ player, text: args.message });
     response.end(JSON.stringify(reply));
   }).listen(0, "127.0.0.1");
   context.after(async () => {
+    releaseBreak();
     if (child && child.exitCode === null && child.signalCode === null) {
       const exit = once(child, "exit");
       child.kill();
@@ -305,15 +319,16 @@ async function verifyDashboardCollection(context, { singlePlayer = false, mining
   await Promise.all([
     writeFile(path.join(directory, "companion.json"), JSON.stringify(window), "utf8"),
     writeFile(path.join(directory, "player.json"), JSON.stringify({ ...window, id: "player", token: "player-token", logPath: playerLog }), "utf8"),
-    writeFile(configPath, JSON.stringify({ enabled: true, triggerName: "MinecraftAI", companionAccountId: singlePlayer ? null : account, windowId: window.id, apiKey: "unused-in-test" }), "utf8"),
+    writeFile(configPath, JSON.stringify({ enabled: true, triggerName: "ControlMe", companionAccountId: singlePlayer ? null : account, windowId: window.id, apiKey: "test-key",
+      ...(modelMining ? { baseUrl: `http://127.0.0.1:${window.port}/v1` } : {}) }), "utf8"),
     writeFile(companionLog, "", "utf8"),
     writeFile(playerLog, "", "utf8"),
   ]);
-  child = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_HOST: "127.0.0.1", MC_DASHBOARD_PORT: String(port), MC_AI_REGISTRY_DIR: directory,
-      MC_AI_CONFIG_PATH: configPath, MC_AI_TASKS_PATH: path.join(directory, "tasks.json"), MC_AI_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"),
-      MC_AI_EXPERIENCE_PATH: path.join(directory, "experience.json"), MC_AI_TRACES_DIR: path.join(directory, "traces") },
+    env: { ...process.env, CONTROLME_DASHBOARD_HOST: "127.0.0.1", CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_REGISTRY_DIR: directory,
+      CONTROLME_CONFIG_PATH: configPath, CONTROLME_TASKS_PATH: path.join(directory, "tasks.json"), CONTROLME_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"),
+      CONTROLME_EXPERIENCE_PATH: path.join(directory, "experience.json"), CONTROLME_TRACES_DIR: path.join(directory, "traces") },
   });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
   const base = new URL("http://127.0.0.1");
@@ -328,10 +343,30 @@ async function verifyDashboardCollection(context, { singlePlayer = false, mining
   };
   await until(async () => (await get("/api/events")).events?.some((event) => event.type === "minecraft.snapshot" && event.windowId === window.id));
   const sender = singlePlayer ? "<[LocalPlayer head]LocalPlayer>" : "<Alice>";
-  const command = mining ? "开始挖矿" : "采 6 个白桦原木";
-  const instruction = "[12:00:00] [Render thread/INFO]: [CHAT] " + sender + " @MinecraftAI " + command + "\n";
+  const command = modelMining ? "挖点儿铁矿，然后回到地面上" : mining ? "开始挖矿" : "采 6 个白桦原木";
+  const instruction = "[12:00:00] [Render thread/INFO]: [CHAT] " + sender + " @ControlMe " + command + "\n";
   await appendFile(playerLog, instruction.replace("6 个", "1 个"), "utf8");
   await appendFile(companionLog, instruction, "utf8");
+  if (modelMining) {
+    await until(() => messages.length === 1 && breaks.length === 1);
+    assert.match(messages[0].text, /已启动寻矿/u);
+    assert.equal(modelRequests.length, 3);
+    for (const request of modelRequests) {
+      assert.deepEqual(request.tools.map(({ function: tool }) => tool.name), ["minecraft_mining", "minecraft_request_tools"]);
+    }
+    const [started, checked] = modelRequests[2].messages.filter(({ role }) => role === "tool").map(({ content }) => JSON.parse(content));
+    assert.equal(started.status, "running");
+    assert.match(started.taskId, /^[0-9a-f-]{36}$/u);
+    assert.equal(checked.task.id, started.taskId);
+    assert.equal(checked.status, "running");
+    assert.equal(checked.task.progress.collected, 0);
+    releaseBreak();
+    await until(async () => (await get("/api/tasks")).tasks.some((task) => task.id === started.taskId && task.status === "succeeded"));
+    assert.deepEqual(breaks, [{ player: false, itemId: blockId }]);
+    const targetBlocks = [blockId, "minecraft:deepslate_iron_ore"];
+    assert.deepEqual(scanKinds, [targetBlocks, targetBlocks]);
+    return;
+  }
   await until(() => messages.length === 2);
   assert.deepEqual(messages.map(({ player }) => player), [false, false]);
   if (mining) {
@@ -360,3 +395,5 @@ test("dashboard reads the companion log and completes the typed goal through the
 test("dashboard accepts the local player's own @ message in single-player and reports the result", { timeout: 10000 }, (context) => verifyDashboardCollection(context, { singlePlayer: true }));
 
 test("开始挖矿直接通过后台寻矿接单、采集并回报，不调用模型", { timeout: 10000 }, (context) => verifyDashboardCollection(context, { singlePlayer: true, mining: true }));
+
+test("模型发起和查询挖矿后，后端独立完成并核验采集", { timeout: 10000 }, (context) => verifyDashboardCollection(context, { singlePlayer: true, mining: true, modelMining: true }));

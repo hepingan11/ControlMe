@@ -1,4 +1,4 @@
-package com.minecraffai.mod;
+package com.controlme.mod;
 
 public final class MinecraftCommandTextTest {
     private static void rejects(String value) {

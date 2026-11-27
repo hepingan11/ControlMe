@@ -66,6 +66,6 @@ Mod 在主线程执行，使用真实服务器配方放置和玩家槽位交互�
 
 ReAct 示例通过模拟模型依次执行：查询木板 → 合成 4 块木板 → 查询木棍 → 合成 4 根木棍 → 读取背包，最终验证剩余 2 块木板。该测试验证后端编排，不等于真实游戏内验收。
 
-验证命令为 `npm test` 和 `python minecraft-ai-mod/compile-manual.py`。构建通过后使用 `minecraft-ai-mod/package-manual.ps1` 生成 `minecraft-ai-mod/build/libs/minecraft-ai-0.2.0.jar`。真实游戏中的服务器填料、工作台界面和延迟场景需加载新 Mod 后验收。
+验证命令为 `npm test` 和 `python ControlMe-Mod/compile-manual.py`。构建通过后使用 `ControlMe-Mod/package-manual.ps1` 生成 `ControlMe-Mod/build/libs/ControlMe-0.3.0.jar`。真实游戏中的服务器填料、工作台界面和延迟场景需加载新 Mod 后验收。
 
 另有 `python tests/test_crafting_materials.py`：在不创建世界的 JVM 中运行生产 `CraftingMaterials` 和真实 Minecraft 分配器，验证 9 项材料分配边界，包括混合木材、重叠候选、重复占用、完整批次不足、64 批次、空物品以及命名物品保护。测试为普通木材绑定通用物品组件，不代替完整世界数据包加载或游戏内合成验收。

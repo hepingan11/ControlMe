@@ -16,7 +16,7 @@ function stable(value) {
 
 function taskFromObservation(observation, kind) {
   const source = kind === "mining" ? observation?.mining?.mining : kind === "follow" ? observation?.follow?.follow
-    : kind === "move" ? observation?.state?.move : kind === "craft" ? observation?.state?.craft : observation?.state?.action;
+    : observation?.state?.[kind === "block_action" ? "action" : kind];
   if (!source || typeof source !== "object") return null;
   return clone(source);
 }
@@ -24,19 +24,22 @@ function taskFromObservation(observation, kind) {
 function isUrgentTransition(kind, previous, current) {
   const state = current?.state;
   if (!TERMINAL_STATES.has(state) || state === previous?.state) return false;
+  if (current.blueprintTaskId && ["move", "block_action"].includes(kind)) return false;
   if (kind === "move" && state === "stuck") return false;
   if (["move", "block_action", "craft"].includes(kind) && state === "completed") return false;
+  if (kind === "combat") return false; // The awaited attack returns its own terminal status.
   return true;
 }
 
 /** Polls live Mod state and turns changes into queue events. Chat is only one
  * input; task transitions and connection changes use the same queue. */
 export class MinecraftEventSource {
-  constructor({ queue, discover = discoverWindows, observe = getObservation, intervalMs = DEFAULT_INTERVAL_MS, now = () => Date.now() } = {}) {
+  constructor({ queue, discover = discoverWindows, observe = getObservation, onWindowsPolled, intervalMs = DEFAULT_INTERVAL_MS, now = () => Date.now() } = {}) {
     if (!queue || typeof queue.publish !== "function") throw new Error("MinecraftEventSource 需要事件队列");
     this.queue = queue;
     this.discover = discover;
     this.observe = observe;
+    this.onWindowsPolled = onWindowsPolled;
     this.intervalMs = Number.isInteger(intervalMs) && intervalMs >= 250 ? intervalMs : DEFAULT_INTERVAL_MS;
     this.now = now;
     this.timer = null;
@@ -63,6 +66,7 @@ export class MinecraftEventSource {
     this.polling = true;
     try {
       const windows = await this.discover();
+      await this.onWindowsPolled?.(windows);
       const seen = new Set();
       for (const window of windows) {
         const windowId = String(window.id);
@@ -97,7 +101,11 @@ export class MinecraftEventSource {
     if (!previous) {
       this.queue.publish("minecraft.connected", { observation: current }, { source: "minecraft-event-source", windowId, urgent: true });
     }
-    for (const kind of ["mining", "follow", "move", "block_action", "craft"]) {
+    const duel = current.state?.duelResult;
+    if (duel?.id && duel.id !== previous?.state?.duelResult?.id) {
+      this.queue.publish("minecraft.duel_finished", { duel }, { source: "minecraft-event-source", windowId });
+    }
+    for (const kind of ["mining", "follow", "move", "block_action", "craft", "combat"]) {
       const before = taskFromObservation(previous, kind);
       const after = taskFromObservation(current, kind);
       if (stable(before) === stable(after)) continue;

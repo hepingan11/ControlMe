@@ -1,7 +1,7 @@
-﻿import { randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PROJECT_ROOT } from "./project-paths.mjs";
+import { PROJECT_ROOT, controlMeEnv } from "./project-paths.mjs";
 
 const ROOT = PROJECT_ROOT;
 const DEFAULT_PATH = path.join(ROOT, "data", "knowledge-base.json");
@@ -56,7 +56,7 @@ function normalizeQuery(query) {
 }
 
 export class KnowledgeBase {
-  constructor(filePath = process.env.MC_AI_KNOWLEDGE_PATH?.trim() || DEFAULT_PATH) {
+  constructor(filePath = controlMeEnv("KNOWLEDGE_PATH") || DEFAULT_PATH) {
     this.filePath = filePath;
     this.entries = [];
   }

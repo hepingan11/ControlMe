@@ -53,26 +53,26 @@ test("跨窗口恢复同一伙伴记忆，隔离服务器、其他账号、玩�
   first.service.requestModel = async (state) => state.messages.length === 2
     ? { choices: [{ message: { content: null, tool_calls: [{ id: "call_observe", type: "function", function: { name: "minecraft_observe", arguments: "{}" } }] } }] }
     : modelReply("我们到白桦林了");
-  await first.speak("<Alex> @MinecraftAI 观察一下");
+  await first.speak("<Alex> @ControlMe 观察一下");
   assert.equal(first.replies[0].reply, "我们到白桦林了");
 
   const second = companion(new CompanionMemory(memory.directory), { window: { id: "restarted" }, state: { ...multiplayer, serverAddress: "MC.EXAMPLE.TEST:25565" } });
   const prompts = [];
   second.service.requestModel = async (state) => { prompts.push(promptData(state)); return modelReply("记得"); };
-  await second.speak("<Alex> @MinecraftAI 上次在哪");
+  await second.speak("<Alex> @ControlMe 上次在哪");
   const recalled = prompts.at(-1).companionHistory.recent[0];
   assert.deepEqual(recalled.tools.map((item) => item.name), ["minecraft_observe"]);
   assert.match(recalled.tools[0].result, /白桦林/u);
   assert.doesNotMatch(recalled.tools[0].result, /bridge-secret/u);
-  await second.speak("<Steve> @MinecraftAI 上次在哪");
+  await second.speak("<Steve> @ControlMe 上次在哪");
   assert.deepEqual(prompts.at(-1).companionHistory.recent, []);
-  await second.speak("[Alex -> me] @MinecraftAI 私聊");
+  await second.speak("[Alex -> me] @ControlMe 私聊");
   assert.equal(prompts.at(-1).companionHistory, null);
 
   for (const state of [{ ...multiplayer, serverAddress: "other.example.test" }, { ...multiplayer, playerUuid: "4870b1ac-abbf-40a3-8d3f-cd72da2e8f03" }]) {
     const different = companion(memory, { state });
     different.service.requestModel = async (payload) => { prompts.push(promptData(payload)); return modelReply("你好"); };
-    await different.speak("<Alex> @MinecraftAI 上次在哪");
+    await different.speak("<Alex> @ControlMe 上次在哪");
     assert.deepEqual(prompts.at(-1).companionHistory.recent, []);
   }
 });
@@ -101,14 +101,14 @@ test("长历史先摘要，摘要失败保留原文并允许继续回复", async
     assert.ok(history.recent.some((turn) => turn.user === "任务-11"));
     return modelReply("收到");
   };
-  await speak("<Alex> @MinecraftAI 第一条新消息");
+  await speak("<Alex> @ControlMe 第一条新消息");
   let saved = await memory.load(session, "alex");
   assert.equal(saved.turns.length, 13);
   assert.equal(saved.turns[0].user, "任务-0");
   assert.equal(replies.length, 1);
 
   failCompaction = false;
-  await speak("<Alex> @MinecraftAI 第二条新消息");
+  await speak("<Alex> @ControlMe 第二条新消息");
   saved = await memory.load(session, "alex");
   assert.equal(saved.summary, "偏好蓝色，已经处理早期委托");
   assert.equal(saved.turns.length, 7);
@@ -127,10 +127,10 @@ test("双开只读取伴侣日志并向伴侣窗口发送回复", async (t) => {
     return modelReply("收到消息");
   };
   await service.poll();
-  await appendFile(playerLog, "[12:00:00] [Render thread/INFO]: [CHAT] <Alex> @MinecraftAI 主账号收到的消息\n", "utf8");
+  await appendFile(playerLog, "[12:00:00] [Render thread/INFO]: [CHAT] <Alex> @ControlMe 主账号收到的消息\n", "utf8");
   await service.poll();
   assert.deepEqual(replies, []);
-  await appendFile(logPath, "[12:00:01] [Render thread/INFO]: [CHAT] <Alex> @MinecraftAI 伴侣收到的消息\n", "utf8");
+  await appendFile(logPath, "[12:00:01] [Render thread/INFO]: [CHAT] <Alex> @ControlMe 伴侣收到的消息\n", "utf8");
   await service.poll();
   assert.deepEqual(replies, [{ id: "companion", reply: "收到消息" }]);
 });
@@ -146,7 +146,7 @@ test("按日志原始字节解码 GB18030 和 UTF-8，保留跨轮询的半行",
   assert.equal(service.chatContext[0].text, "<Alex> 开始砍树");
   assert.deepEqual(service.eventQueue.drain(), []);
 
-  const prefix = Buffer.from("[12:00:01] [Render thread/INFO]: [CHAT] <Alex> @MinecraftAI ");
+  const prefix = Buffer.from("[12:00:01] [Render thread/INFO]: [CHAT] <Alex> @ControlMe ");
   await appendFile(logPath, Buffer.concat([prefix, legacyBytes.subarray(0, 3)]));
   await service.pollChat();
   assert.deepEqual(service.eventQueue.drain(), []);
@@ -155,18 +155,18 @@ test("按日志原始字节解码 GB18030 和 UTF-8，保留跨轮询的半行",
   await appendFile(logPath, Buffer.concat([legacyBytes.subarray(3), next]));
   await service.pollChat();
   assert.deepEqual(service.eventQueue.drain().map((event) => event.data.chat.text), [
-    "<Alex> @MinecraftAI 开始砍树",
+    "<Alex> @ControlMe 开始砍树",
     "<Alex> 白桦原木",
   ]);
 });
 
 test("账号绑定随窗口重启恢复，伴侣离线时不会切到主账号", async (t) => {
   const { directory } = await fixture(t);
-  const previousRegistry = process.env.MC_AI_REGISTRY_DIR;
-  process.env.MC_AI_REGISTRY_DIR = directory;
+  const previousRegistry = process.env.CONTROLME_REGISTRY_DIR;
+  process.env.CONTROLME_REGISTRY_DIR = directory;
   t.after(() => {
-    if (previousRegistry === undefined) delete process.env.MC_AI_REGISTRY_DIR;
-    else process.env.MC_AI_REGISTRY_DIR = previousRegistry;
+    if (previousRegistry === undefined) delete process.env.CONTROLME_REGISTRY_DIR;
+    else process.env.CONTROLME_REGISTRY_DIR = previousRegistry;
   });
   const otherUuid = "4870b1ac-abbf-40a3-8d3f-cd72da2e8f03";
   const mod = createServer((request, response) => {
@@ -182,9 +182,24 @@ test("账号绑定随窗口重启恢复，伴侣离线时不会切到主账号",
   const configFile = path.join(directory, "config.json");
   const initial = new AutoReplyService({ getConfigPath: () => configFile });
   await initial.update({ windowId: "old-window", companionAccountId: otherUuid }, { accountId: playerUuid });
-  const service = new AutoReplyService({ getConfigPath: () => configFile });
+  const logPath = path.join(directory, "companion.log");
+  await writeFile(logPath, "", "utf8");
+  const service = new AutoReplyService({ getConfigPath: () => configFile, getLogPath: () => logPath });
   await service.loadConfiguration();
   assert.equal((await service.selectTargetWindow()).id, "restarted-window");
+  await service.pollChat();
+  assert.equal(service.status.chatWindowId, "restarted-window");
   await rm(path.join(directory, "restarted-window.json"));
   await assert.rejects(service.selectTargetWindow(), /伴侣账号/u);
+  await service.pollChat();
+  assert.equal(service.status.chatWindowId, null);
+  assert.match(service.status.chatError, /伴侣账号/u);
+  assert.deepEqual(service.eventQueue.drain(), []);
+  await register("restarted-again", "companion-token");
+  await service.pollChat();
+  assert.equal(service.status.chatWindowId, "restarted-again");
+  assert.equal(service.status.chatError, null);
+  await appendFile(logPath, "[12:00:00] [Render thread/INFO]: [Not Secure] [CHAT] <Alex> @ControlMe hi\n", "utf8");
+  await service.pollChat();
+  assert.equal(service.eventQueue.drain()[0]?.data.chat.text, "<Alex> @ControlMe hi");
 });

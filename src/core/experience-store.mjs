@@ -1,7 +1,7 @@
-﻿import { randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PROJECT_ROOT } from "./project-paths.mjs";
+import { PROJECT_ROOT, controlMeEnv } from "./project-paths.mjs";
 
 const ROOT = PROJECT_ROOT;
 const DEFAULT_PATH = path.join(ROOT, "data", "experiences.json");
@@ -79,7 +79,7 @@ function compactSkillResults(value) {
 }
 
 export class ExperienceStore {
-  constructor(filePath = process.env.MC_AI_EXPERIENCE_PATH?.trim() || DEFAULT_PATH) {
+  constructor(filePath = controlMeEnv("EXPERIENCE_PATH") || DEFAULT_PATH) {
     this.filePath = filePath;
     this.entries = [];
   }
@@ -228,7 +228,7 @@ export class ExperienceStore {
 }
 
 export function parseExperienceFeedback(message, triggerName = "") {
-  const trigger = String(triggerName || "MinecraftAI").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const trigger = String(triggerName || "ControlMe").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const textValue = String(message || "").replace(new RegExp(`@${trigger}`, "iu"), "").trim();
   if (!textValue) return null;
   if (/回答错了|答错了|回答不对|忘记这条|不要这样|这个回答有问题/iu.test(textValue)) return { feedback: "negative", lesson: "" };

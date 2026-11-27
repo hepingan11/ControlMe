@@ -1,0 +1,20 @@
+{
+  "hud.controlme.controlling": "AI 正在操控当前窗口",
+  "hud.controlme.waiting": "AI 任务等待中",
+  "hud.controlme.mining": "正在挖矿",
+  "hud.controlme.waiting_for_ore": "等待附近的矿石",
+  "hud.controlme.equipping": "正在切换工具",
+  "hud.controlme.building": "正在建造",
+  "hud.controlme.following": "正在跟随",
+  "hud.controlme.holding": "等待跟随目标移动",
+  "hud.controlme.paused": "任务已暂停",
+  "hud.controlme.crafting": "正在合成",
+  "hud.controlme.combat": "正在战斗",
+  "hud.controlme.eating": "正在进食",
+  "hud.controlme.recovering_health": "正在等待生命恢复",
+  "hud.controlme.moving": "正在移动",
+  "hud.controlme.pathfinding": "正在寻找路线",
+  "hud.controlme.destination": "终点  X %s  Y %s  Z %s",
+  "hud.controlme.breaking": "正在破坏方块",
+  "hud.controlme.placing": "正在放置方块"
+}

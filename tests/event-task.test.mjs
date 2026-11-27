@@ -44,7 +44,7 @@ test("MinecraftEventSource emits snapshots and task transitions", async () => {
 });
 
 test("TaskStateStore tracks target state, evaluates failures and resumes safely", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "minecraft-ai-task-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "controlme-task-"));
   try {
     const store = new TaskStateStore(path.join(directory, "tasks.json"));
     await store.load();

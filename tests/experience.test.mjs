@@ -6,7 +6,7 @@ import path from "node:path";
 import { ExperienceStore, parseExperienceFeedback } from "../src/core/experience-store.mjs";
 
 async function store() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "minecraft-ai-experience-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "controlme-experience-"));
   return new ExperienceStore(path.join(dir, "experiences.json"));
 }
 
@@ -47,8 +47,8 @@ test("批量删除经验会一次性持久化并拒绝不存在的 ID", async ()
 });
 
 test("反馈命令只识别明确表达", () => {
-  assert.deepEqual(parseExperienceFeedback("@MinecraftAI 记住这条：先观察", "MinecraftAI"), { feedback: "positive", lesson: "先观察" });
-  assert.deepEqual(parseExperienceFeedback("@MinecraftAI 回答错了", "MinecraftAI"), { feedback: "negative", lesson: "" });
-  assert.equal(parseExperienceFeedback("@MinecraftAI 这个方块对不对？", "MinecraftAI"), null);
-  assert.equal(parseExperienceFeedback("@MinecraftAI 你觉得这个对吗？", "MinecraftAI"), null);
+  assert.deepEqual(parseExperienceFeedback("@ControlMe 记住这条：先观察", "ControlMe"), { feedback: "positive", lesson: "先观察" });
+  assert.deepEqual(parseExperienceFeedback("@ControlMe 回答错了", "ControlMe"), { feedback: "negative", lesson: "" });
+  assert.equal(parseExperienceFeedback("@ControlMe 这个方块对不对？", "ControlMe"), null);
+  assert.equal(parseExperienceFeedback("@ControlMe 你觉得这个对吗？", "ControlMe"), null);
 });

@@ -183,7 +183,7 @@ export class CollectionGoals {
   }
 
   assertIdle(state) {
-    if (["mining", "follow", "move", "action", "craft", "blueprint"].some((kind) => state[kind]?.active === true)) {
+    if (["mining", "follow", "move", "action", "craft", "blueprint", "combat"].some((kind) => state[kind]?.active === true)) {
       throw new Error("伴侣正在执行其他游戏任务，请先停止该任务");
     }
   }

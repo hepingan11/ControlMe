@@ -9,7 +9,7 @@ import { ToolRegistry } from "../src/core/tool-registry.mjs";
 
 const pickaxe = { slot: 0, itemId: "minecraft:iron_pickaxe", name: "Iron Pickaxe", count: 1, damage: 0, maxDamage: 250, broken: false };
 
-test("e2e: 用户要求挖铁矿时完成观察、背包预检、工具执行和结果回写", async (t) => {
+test("e2e: 挖矿工具由后端完成背包预检、启动和状态回写", async (t) => {
   const requests = [];
   let mining = { state: "idle", active: false, message: "没有正在执行的挖矿任务" };
   const mod = http.createServer(async (req, res) => {
@@ -75,12 +75,10 @@ test("e2e: 用户要求挖铁矿时完成观察、背包预检、工具执行和
     requestsToModel.push(payload);
     const round = requestsToModel.length;
     const responses = {
-      1: { role: "assistant", content: null, tool_calls: [{ id: "observe-1", type: "function", function: { name: "minecraft_observe", arguments: "{}" } }] },
-      2: { role: "assistant", content: null, tool_calls: [{ id: "inventory-1", type: "function", function: { name: "minecraft_inventory", arguments: "{}" } }] },
-      3: { role: "assistant", content: null, tool_calls: [{ id: "mining-1", type: "function", function: { name: "minecraft_mining", arguments: JSON.stringify({ action: "start", targetBlocks: ["minecraft:iron_ore"], quantity: 1 }) } }] },
-      4: { role: "assistant", content: "已完成观察和背包预检，已装备铁镐并启动铁矿任务；当前状态是 equipping。", tool_calls: [] },
+      1: { role: "assistant", content: null, tool_calls: [{ id: "mining-1", type: "function", function: { name: "minecraft_mining", arguments: JSON.stringify({ action: "start", targetBlocks: ["minecraft:iron_ore"], quantity: 1 }) } }] },
+      2: { role: "assistant", content: "已启动铁矿任务，正在切换铁镐。", tool_calls: [] },
     };
-    assert.equal(payload.tools.length, 3);
+    assert.deepEqual(payload.tools.map(({ function: tool }) => tool.name), ["minecraft_mining"]);
     const message = responses[round];
     return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message }] }) };
   };
@@ -91,15 +89,11 @@ test("e2e: 用户要求挖铁矿时完成观察、背包预检、工具执行和
     service.config = { ...DEFAULT_CONFIG, apiKey: "e2e-model-key", maxToolRounds: 4 };
     const reply = await service.generateReply("去挖铁矿", window);
     assert.match(reply, /启动铁矿任务/u);
-    assert.deepEqual(service.status.lastSkills, ["minecraft_observe", "minecraft_inventory", "minecraft_mining"]);
-    assert.deepEqual(requests, ["/state", "/environment", "/mining/status", "/follow/status", "/inventory", "/inventory", "/mining/start", "/mining/status"]);
-    assert.equal(requestsToModel.length, 4);
+    assert.deepEqual(service.status.lastSkills, ["minecraft_mining"]);
+    assert.deepEqual(requests, ["/inventory", "/mining/start", "/mining/status"]);
+    assert.equal(requestsToModel.length, 2);
     assert.equal(requestsToModel[1].messages.at(-1).role, "tool");
-    assert.equal(requestsToModel[2].messages.at(-1).role, "tool");
-    assert.equal(requestsToModel[3].messages.at(-1).role, "tool");
     assert.deepEqual(eventTrace.map((event) => event.type), [
-      "agent.tool_call", "agent.tool_started", "agent.tool_result",
-      "agent.tool_call", "agent.tool_started", "agent.tool_result",
       "agent.tool_call", "agent.tool_started", "agent.tool_result",
     ]);
     console.log(JSON.stringify({

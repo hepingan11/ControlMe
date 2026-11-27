@@ -21,13 +21,20 @@ function escapeHtml(value) {
 }
 
 function savedWindowId() {
-  try { return localStorage.getItem("minecraft-ai-window-id"); } catch { return null; }
+  try {
+    const current = localStorage.getItem("controlme-window-id");
+    if (current !== null) return current;
+    const previous = localStorage.getItem("minecraft-ai-window-id");
+    if (previous) saveWindowId(previous);
+    return previous;
+  } catch { return null; }
 }
 
 function saveWindowId(id) {
   try {
-    if (id) localStorage.setItem("minecraft-ai-window-id", id);
-    else localStorage.removeItem("minecraft-ai-window-id");
+    if (id) localStorage.setItem("controlme-window-id", id);
+    else localStorage.removeItem("controlme-window-id");
+    localStorage.removeItem("minecraft-ai-window-id");
   } catch { /* The current session still works when storage is unavailable. */ }
 }
 
@@ -47,13 +54,17 @@ function renderConnection() {
   const ready = Boolean(status?.ok && !status.windowError && (status.directApiAvailable ?? status.bridgeAvailable) && state.windows.length);
   $("#connectionChip").classList.toggle("offline", !ready);
   const applyButton = $("#applyAutomationWindow");
-  const configuredId = status?.automation?.config?.windowId;
-  applyButton.hidden = !windowBindingPending && !(state.windows.length > 1 && state.selectedWindowId && state.selectedWindowId !== configuredId);
+  const automation = state.automation;
+  const chatError = automation?.config?.enabled ? automation.status?.chatError : null;
+  const automationWindow = automation?.status?.chatWindowId ?? automation?.config?.windowId;
+  const canRebind = state.selectedWindowId && state.selectedWindowId !== automationWindow
+    && (state.windows.length > 1 || (chatError && !automation.status.chatWindowId));
+  applyButton.hidden = !windowBindingPending && !canRebind;
   applyButton.disabled = windowBindingPending;
   applyButton.textContent = windowBindingPending ? "正在同步自动回复窗口…" : "将当前窗口用于自动回复";
   $("#windowSelect").disabled = windowBindingPending;
   $("#sidebarConnection").textContent = ready ? "Mod API 已连接" : "Mod API 未连接";
-  $("#connectionText").textContent = !status ? "控制台服务不可用" : status.windowError ? "Mod API 不可用" : !ready ? "等待 Minecraft Mod" : state.windows.length > 1 && !state.selectedWindowId ? `检测到 ${state.windows.length} 个窗口，请选择` : `Minecraft 已连接${state.windows.length > 1 ? ` · #${state.selectedWindowId}` : ""}`;
+  $("#connectionText").textContent = !status ? "控制台服务不可用" : status.windowError ? "Mod API 不可用" : !ready ? "等待 Minecraft Mod" : state.windows.length > 1 && !state.selectedWindowId ? `检测到 ${state.windows.length} 个窗口，请选择` : `Minecraft 已连接${state.windows.length > 1 ? ` · #${state.selectedWindowId}` : ""}${chatError ? " · 自动回复未监听" : ""}`;
 }
 
 let statusRequest;

@@ -43,11 +43,11 @@ test("experience learning toggle is backend validated and skips new records", as
   service.config = { ...DEFAULT_CONFIG, enabled: true, apiKey: "test", experienceLearningEnabled: false };
   service.selectTargetWindow = async () => ({ id: "window-1" });
   service.generateReply = async () => "received";
-  await service.processChatEvent({ time: "12:00:01", text: "Alex: @MinecraftAI hello" });
+  await service.processChatEvent({ time: "12:00:01", text: "Alex: @ControlMe hello" });
   assert.equal(records, 0);
 
   service.config.experienceLearningEnabled = true;
   service.lastReplyAt = 0;
-  await service.processChatEvent({ time: "12:00:02", text: "Alex: @MinecraftAI goodbye" });
+  await service.processChatEvent({ time: "12:00:02", text: "Alex: @ControlMe goodbye" });
   assert.equal(records, 1);
 });

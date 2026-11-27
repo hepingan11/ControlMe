@@ -1,4 +1,6 @@
-﻿import http from "node:http";
+import { controlMeEnv } from "../core/project-paths.mjs";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -7,13 +9,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { validateSchema } from "../core/tool-registry.mjs";
 import { SCAN_BLOCKS_SCHEMA, BREAK_BLOCK_SCHEMA, PLACE_BLOCK_SCHEMA, MOVE_TO_SCHEMA } from "./minecraft-atomic-schema.mjs";
 import { RECIPES_SCHEMA, CRAFT_SCHEMA } from "./minecraft-crafting-schema.mjs";
+import { ATTACK_ENTITY_SCHEMA, COMBAT_TARGETS_SCHEMA } from "./minecraft-combat-schema.mjs";
 import { normalizeCommandText } from "./minecraft-command-policy.mjs";
 import { normalizePlayerUuid } from "../core/companion-memory.mjs";
 
-const DEFAULT_REGISTRY_DIR = String.raw`G:\Game\[PCL启动器打包]RO26.2性能优化+生电轻量版 1.0.1\.minecraft\versions\[PCL启动器打包]RO26.2性能优化+生电轻量版\minecraft-ai\windows`;
+const DEFAULT_REGISTRY_DIR = String.raw`G:\Game\[PCL启动器打包]RO26.2性能优化+生电轻量版 1.0.1\.minecraft\versions\[PCL启动器打包]RO26.2性能优化+生电轻量版\controlme\windows`;
 
 export function getRegistryDir() {
-  return process.env.MC_AI_REGISTRY_DIR?.trim() || DEFAULT_REGISTRY_DIR;
+  return controlMeEnv("REGISTRY_DIR") || DEFAULT_REGISTRY_DIR;
 }
 
 function requestJson(window, pathname, { method = "GET", body, timeoutMs = 4000, allowErrorBody = false } = {}) {
@@ -123,8 +126,10 @@ export function validateMessage(message) {
 }
 
 export async function discoverWindows() {
-  const shared = path.join(homedir(), ".minecraft-ai", "windows");
-  const directories = process.env.MC_AI_REGISTRY_DIR?.trim() ? [getRegistryDir()] : [...new Set([getRegistryDir(), shared])];
+  const shared = path.join(homedir(), ".controlme", "windows");
+  const legacyShared = path.join(homedir(), ".minecraft-ai", "windows");
+  const legacyLocal = path.resolve(DEFAULT_REGISTRY_DIR, "../../minecraft-ai/windows");
+  const directories = controlMeEnv("REGISTRY_DIR") ? [getRegistryDir()] : [legacyLocal, legacyShared, getRegistryDir(), shared];
   const found = await Promise.all(directories.map(discoverRegistryWindows));
   const windows = new Map(found.flat().map((window) => [window.id, window]));
   return [...windows.values()].sort((left, right) => left.id.localeCompare(right.id));
@@ -146,7 +151,9 @@ async function discoverRegistryWindows(directory) {
       if (!window) continue;
       const health = await requestJson(window, "/health");
       if (health.ok !== true) continue;
-      windows.push({ ...window, title: String(health.title ?? window.title), connected: health.connected !== false, accountId: normalizePlayerUuid(health.accountId) });
+      windows.push({ ...window, title: String(health.title ?? window.title), connected: health.connected !== false,
+        accountId: normalizePlayerUuid(health.accountId), semanticDuel: health.semanticDuel === true,
+        localDuelChat: health.localDuelChat === true, blueprintVersion: Number(health.blueprintVersion ?? 0) });
     } catch {
       // Stale registry entries are ignored; the client removes them on shutdown.
     }
@@ -156,7 +163,7 @@ async function discoverRegistryWindows(directory) {
 
 export async function sendChat(window, message) {
   const text = validateMessage(message);
-  if (text.startsWith("/")) throw new Error("普通聊天不能发送指令，请使用受后台白名单校验的 minecraft_command 工具");
+  if (text.startsWith("/")) throw new Error("普通聊天不能发送指令，请使用 minecraft_command 工具接受后台指令策略校验");
   return requestJson(window, "/chat", { method: "POST", body: { message: text }, timeoutMs: 8000 });
 }
 
@@ -193,6 +200,16 @@ export async function getInventory(window) {
 
 export async function getEnvironment(window) {
   return requestJson(window, "/environment", { timeoutMs: 8000 });
+}
+
+export async function getLitematicaPlacements(window) {
+  if (!window) throw new Error("请先选择 Minecraft 窗口");
+  try {
+    return await requestJson(window, "/litematica/placements", { timeoutMs: 8000 });
+  } catch (error) {
+    if (error.statusCode === 404) throw new Error("当前 ControlMe Mod 版本不支持投影查询，请更新并完全重启 Minecraft");
+    throw error;
+  }
 }
 
 export async function scanBlocks(window, args = {}, { timeoutMs = 8000, range, treeOnly } = {}) {
@@ -249,7 +266,9 @@ export async function startBlueprintBuild(window, args, { signal, timeoutMs = 30
       await onProgress?.(live.blueprint);
     }
     settled = true;
-    if (live.blueprint?.state !== "completed") return { ...live, ok: false, executionError: live.blueprint?.message || live.blueprint?.state || "蓝图建造失败" };
+    if (!["completed", "partial"].includes(live.blueprint?.state)) {
+      return { ...live, ok: false, executionError: live.blueprint?.message || live.blueprint?.state || "蓝图建造失败" };
+    }
     return live;
   } finally {
     if (!settled) await stopBlueprintBuild(window, id).catch(() => {});
@@ -267,16 +286,16 @@ export async function stopBlueprintBuild(window, taskId) {
 
 /** Wait for a specific Mod operation, then return its observed terminal result.
  * Cancellation also stops the physical operation instead of only abandoning HTTP. */
-async function runAtomicOperation(window, path, key, args, { signal, timeoutMs, onStarted, startPath = `${path}/start` } = {}) {
+async function runAtomicOperation(window, path, key, args, { signal, timeoutMs, onStarted, startPath = `${path}/start`, requestId } = {}) {
   if (signal?.aborted) throw new Error("操作已取消");
   let live;
-  let operationId;
+  let operationId = requestId;
   let settled = false;
   let operationError;
   try {
     live = await requestJson(window, startPath, { method: "POST", body: args, timeoutMs: 8000 });
     const id = live?.[key]?.id;
-    if (!id) throw new Error("Mod 未返回操作 ID，请更新并重启 Mod");
+    if (!id || (requestId && id !== requestId)) throw new Error("Mod 未返回匹配的操作 ID，请检查 Mod 版本");
     operationId = id;
     await onStarted?.(live[key]);
     const deadline = Date.now() + timeoutMs;
@@ -295,15 +314,23 @@ async function runAtomicOperation(window, path, key, args, { signal, timeoutMs, 
     throw error;
   } finally {
     if (!settled && operationId) {
-      const stopping = await stopAndWait(window, path, key, operationId);
-      if (operationError && stopping?.[key]?.id === operationId) operationError.operationResult = stopping[key];
+      try {
+        const stopping = await stopAndWait(window, path, key, operationId);
+        if (operationError && stopping?.[key]?.id === operationId) operationError.operationResult = stopping[key];
+      } catch (stopError) {
+        if (!operationError) throw stopError;
+        operationError.message += `；停止状态未确认：${stopError.message}`;
+      }
     }
   }
 }
 
 export function moveTo(window, args, options = {}) {
   validateSchema(args, MOVE_TO_SCHEMA);
-  return runAtomicOperation(window, "/move", "move", { distance: 1, ...args }, { timeoutMs: 65_000, ...options });
+  const body = { distance: 1, ...args };
+  if (options.oreCenter === true) body.oreCenter = true;
+  if (options.standingY !== undefined) body.standingY = options.standingY;
+  return runAtomicOperation(window, "/move", "move", body, { timeoutMs: 65_000, ...options });
 }
 
 export function breakBlock(window, args, options = {}) {
@@ -312,7 +339,11 @@ export function breakBlock(window, args, options = {}) {
   if (options.treeHarvest === true) body.treeHarvest = true;
   if (options.allowThroughWallMining === true && !args.naturalLeaf) body.allowThroughWallMining = true;
   if (options.orePillar !== undefined) body.orePillar = options.orePillar;
-  return runAtomicOperation(window, "/blocks", "action", options.safeOreOpening === true ? { ...args, safeOreOpening: true } : body, { timeoutMs: 95_000, ...options, startPath: "/blocks/break" });
+  if (options.oreDescentTarget) body.oreDescentTarget = options.oreDescentTarget;
+  if (options.pickupOpening) body.pickupOpening = options.pickupOpening;
+  if (options.directOpening) body.directOpening = options.directOpening;
+  const opening = { ...args, safeOreOpening: true, ...(options.stairLanding ? { stairLanding: options.stairLanding } : {}) };
+  return runAtomicOperation(window, "/blocks", "action", options.safeOreOpening === true ? opening : body, { timeoutMs: 95_000, ...options, startPath: "/blocks/break" });
 }
 
 export function placeBlock(window, args, options = {}) {
@@ -332,9 +363,76 @@ async function stopAndWait(window, path, key, operationId) {
 }
 
 export function stopAtomicOperation(window, kind, operationId) {
-  if (!["move", "block_action", "craft"].includes(kind) || typeof operationId !== "string"
+  if (!["move", "block_action", "craft", "combat"].includes(kind) || typeof operationId !== "string"
       || !/^[0-9a-f-]{36}$/u.test(operationId)) throw new Error("原子操作类型或 ID 无效");
-  return stopAndWait(window, kind === "move" ? "/move" : kind === "craft" ? "/craft" : "/blocks", kind === "block_action" ? "action" : kind, operationId);
+  return stopAndWait(window, kind === "block_action" ? "/blocks" : `/${kind}`, kind === "block_action" ? "action" : kind, operationId);
+}
+
+export function scanCombatTargets(window, args = {}) {
+  validateSchema(args, COMBAT_TARGETS_SCHEMA);
+  return requestJson(window, "/combat/targets", { method: "POST", body: { radius: 16, ...args }, timeoutMs: 8000 });
+}
+
+export async function armCombatDefense(window, duelTrigger) {
+  const uuid = normalizePlayerUuid(window.accountId);
+  if (!uuid) throw new Error("反击需要有效的玩家 UUID");
+  const request = { method: "POST", body: { accountId: uuid }, timeoutMs: 800 };
+  if (duelTrigger) {
+    try {
+      return await requestJson(window, "/combat/defense", { ...request, body: { ...request.body, duelTrigger } });
+    } catch (error) {
+      if (error.statusCode !== 400) throw error;
+    }
+  }
+  return requestJson(window, "/combat/defense", request);
+}
+
+export async function claimDuelChat(window, sender, message) {
+  try {
+    return await requestJson(window, "/combat/duel/chat", { method: "POST", body: { sender, message }, timeoutMs: 1500 });
+  } catch (error) {
+    if (error.statusCode === 404) return null;
+    throw error;
+  }
+}
+
+export async function claimLocalDuelChat(window, candidates, sender, message) {
+  const receipts = await Promise.allSettled(candidates
+    .filter((candidate) => candidate.id !== window.id && candidate.connected && candidate.localDuelChat)
+    .map((candidate) => requestJson(candidate, "/combat/duel/outgoing", {
+      method: "POST", body: { message }, timeoutMs: 1500,
+    })));
+  const matches = receipts.filter((entry) => entry.status === "fulfilled" && entry.value.senderUuid && typeof entry.value.sender === "string"
+    && (!sender || sender.toLowerCase() === entry.value.sender.toLowerCase()));
+  if (matches.length !== 1) return null;
+  const { senderUuid, server, dimension, sender: verifiedSender } = matches[0].value;
+  const result = await requestJson(window, "/combat/duel/local", {
+    method: "POST", body: { senderUuid, server, dimension, message }, timeoutMs: 1500,
+  });
+  return { ...result, verifiedSender };
+}
+
+export function startDuel(window, invitationId, { opening, mode }) {
+  return requestJson(window, "/combat/duel/start", {
+    method: "POST", body: { invitationId, opening, mode }, timeoutMs: 8000,
+  });
+}
+
+export async function attackEntity(window, args, options = {}) {
+  validateSchema(args, ATTACK_ENTITY_SCHEMA);
+  if (args.targets && ("entityId" in args || "entityUuid" in args)) throw new Error("请选择一种战斗目标格式");
+  const targets = args.targets ?? [args];
+  if (new Set(targets.map((target) => target.entityUuid)).size !== targets.length) throw new Error("战斗列表中存在重复目标");
+  options.signal?.throwIfAborted();
+  const observed = await scanCombatTargets(window);
+  const liveTargets = new Map(observed.targets?.map((target) => [target.entityId, target.entityUuid]));
+  if (observed.dimension !== args.dimension || !targets.every((target) => liveTargets.get(target.entityId) === target.entityUuid)) {
+    throw new Error("目标已离开当前维度、超出范围或不可攻击，请重新扫描怪物");
+  }
+  const requestId = randomUUID();
+  return runAtomicOperation(window, "/combat", "combat", { ...args, taskId: requestId }, {
+    ...options, timeoutMs: Math.min(90_000, 30_000 + (targets.length - 1) * 5000) + 5000, requestId,
+  });
 }
 
 export async function getCraftingRecipes(window, args) {

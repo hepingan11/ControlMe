@@ -1,11 +1,11 @@
-# Minecraft AI
+# ControlMe
 
 这是一个基于 **Fabric 客户端 Mod + 本地 API** 的 Minecraft 控制台。网页只负责展示和提交操作，窗口发现、认证、消息校验和 Minecraft 主线程执行都在后端完成。
 
 ## 当前版本
 
-- Minecraft：26.2
-- Fabric Loader：0.19.3
+- Minecraft Java 版：26.1、26.1.1、26.1.2、26.2、26.3
+- Fabric Loader 和对应 Minecraft 版本的 Fabric API
 - Java：25
 - 传输：仅监听 `127.0.0.1`
 
@@ -14,7 +14,7 @@
 首次启动或更新依赖后，在项目目录执行 `npm install`（千问实时 TTS 使用 `ws` WebSocket 客户端）。
 
 ```bat
-F:\Project\MinecraffAI\minecraft-dashboard.cmd
+F:\Project\ControlMe\ControlMe-dashboard.cmd
 ```
 
 然后打开 <http://127.0.0.1:3210>。控制台会读取游戏日志中的聊天信息，并通过 Mod API 发送聊天消息。
@@ -42,7 +42,7 @@ F:\Project\MinecraffAI\minecraft-dashboard.cmd
 
 页面通过 SSE 实时接收更新，断线时自动重连并保留定时刷新。模型接口目前采用非流式请求：请求期间显示等待状态，响应完成后展示可见文本及工具调用，不模拟逐字思考，也不保存/展示模型内部思维链或加密推理字段。
 
-记录由后端脱敏后保存到 `data/conversations/`，严格只保留最新 50 次触发。新记录产生时按触发先后清理最早的记录及其本地文件，较早的进行中记录也遵守同一规则；清理诊断记录不会取消正在执行的对话或任务。启动时同样清理超过 50 条的历史记录，已清理的详情接口返回 404，页面自动转到最新记录。每次最多 1000 个事件、4 MB，每个事件详情最多 192 KB；达到详情容量限制会明确标注截断或遗漏，不影响实际执行。重启时保留的未完成记录标记为「已中断」，不会伪装成成功或自动重放操作。目录已加入 Git 忽略规则；可通过 `MC_AI_TRACES_DIR` 指定其他目录，指定 `MC_AI_CONFIG_PATH` 时默认与该配置放在同一父目录下的 `conversations/`。记录包含本地聊天及上下文，API Key、窗口令牌和认证字段不会明文写入追踪。
+记录由后端脱敏后保存到 `data/conversations/`，严格只保留最新 50 次触发。新记录产生时按触发先后清理最早的记录及其本地文件，较早的进行中记录也遵守同一规则；清理诊断记录不会取消正在执行的对话或任务。启动时同样清理超过 50 条的历史记录，已清理的详情接口返回 404，页面自动转到最新记录。每次最多 1000 个事件、4 MB，每个事件详情最多 192 KB；达到详情容量限制会明确标注截断或遗漏，不影响实际执行。重启时保留的未完成记录标记为「已中断」，不会伪装成成功或自动重放操作。目录已加入 Git 忽略规则；可通过 `CONTROLME_TRACES_DIR` 指定其他目录，指定 `CONTROLME_CONFIG_PATH` 时默认与该配置放在同一父目录下的 `conversations/`。记录包含本地聊天及上下文，API Key、窗口令牌和认证字段不会明文写入追踪。
 
 页面顶部显示累计 Token 消耗量，按模型返回的用量累计每轮输入和输出。首次启用时从现存追踪记录汇总，之后累加值单独保存在追踪目录的 `token-usage.json`，清理追踪或重启后继续累计。
 
@@ -58,11 +58,11 @@ F:\Project\MinecraffAI\minecraft-dashboard.cmd
 
 `/settings` 顶部的「模型预设」支持保存最多 20 套连接配置，包括预设名称、模型标识、Base URL、接口格式、API Key、Temperature 和最大回复 Token。点击「保存当前模型为新预设」可从下面的模型表单创建预设，也可以编辑已有预设。保存只更新预设内容；选中预设后点击「切换并生效」才会应用。
 
-切换只修改上述文本模型连接参数，窗口、指令白名单、语音配置、系统提示词等继续独立管理。当前正在执行的对话会固定使用开始时的模型、接口、Key 和请求参数，避免一次工具循环中混用不同协议；下一次对话使用新配置。追踪记录会保留该次对话的模型及预设名称。删除预设或编辑已生效预设不会暗中覆盖当前模型参数；如果预设内容与生效参数不再一致，页面会标记为「自定义配置」。
+切换只修改上述文本模型连接参数，窗口、指令限制、语音配置、系统提示词等继续独立管理。当前正在执行的对话会固定使用开始时的模型、接口、Key 和请求参数，避免一次工具循环中混用不同协议；下一次对话使用新配置。追踪记录会保留该次对话的模型及预设名称。删除预设或编辑已生效预设不会暗中覆盖当前模型参数；如果预设内容与生效参数不再一致，页面会标记为「自定义配置」。
 
 预设 Key 仅保存到后端本地配置文件，读取接口只返回 `apiKeySet`。新增预设时 Key 留空会复制当前生效配置的 Key；编辑已有预设时留空会保留该预设自己的 Key，勾选「清除」才会删除。自动回复开启时，缺少 Key 的预设不能激活。配置操作在后端校验并串行、原子写入，失败时保留原生效配置。旧版配置无需手动迁移。
 
-在游戏里发送 `@MinecraftAI 你是什么模型？`、`@MinecraftAI 你现在用的是什么模型？` 或 `@MinecraftAI what model are you using?`，后端会直接按当前生效配置回答，无需向模型接口发起一次猜测请求。其他对话也会收到后端提供的 `runtime_model_identity` 上下文。这里识别的是实际请求所使用的模型标识；如果网关使用别名，本服务无法独立核验别名背后的真实模型，不会冒充已经核实。
+在游戏里发送 `@ControlMe 你是什么模型？`、`@ControlMe 你现在用的是什么模型？` 或 `@ControlMe what model are you using?`，后端会直接按当前生效配置回答，无需向模型接口发起一次猜测请求。其他对话也会收到后端提供的 `runtime_model_identity` 上下文。这里识别的是实际请求所使用的模型标识；如果网关使用别名，本服务无法独立核验别名背后的真实模型，不会冒充已经核实。
 
 接口：
 
@@ -74,9 +74,9 @@ F:\Project\MinecraffAI\minecraft-dashboard.cmd
 
 验证：`node --test tests/model-profiles.test.mjs tests/model-profile-api.test.mjs tests/web-routing.test.mjs`。重启 Node 控制台后即可使用。
 
-## AI 游戏指令与白名单
+## AI 游戏指令限制
 
-设置页的「AI 指令白名单」每行填写一个完整指令名，例如：
+设置页的「AI 指令限制模式」可选白名单或黑名单。两份名单分别保存，每行填写一个完整指令名。
 
 ```text
 /tpa
@@ -84,15 +84,15 @@ F:\Project\MinecraffAI\minecraft-dashboard.cmd
 /warp
 ```
 
-后台配置字段为 `commandWhitelist`（字符串数组，最多 64 项）。保存时会去掉首尾空格、转为小写并去重；保存成功后，后续指令执行使用最新列表。默认保留 `/tpa`，兼容原有传送能力；清空列表会禁止所有 AI 游戏指令，已有 `minecraft_teleport` 也不能绕过。
+后台配置由 `commandPolicyMode`（`whitelist` 或 `blacklist`）、`commandWhitelist` 和 `commandBlacklist` 保存。每份名单最多 64 项，保存时会去除首尾空格、转为小写并去重。默认使用白名单并允许 `/tpa`，空白名单禁用所有 AI 游戏指令。黑名单拦截名单内的指令，空黑名单允许所有格式有效的指令。每次提交时，后端读取最新配置，`minecraft_teleport` 使用同一规则。
 
-后端仅校验第一个完整指令名，参数自由填写：白名单 `/tpa` 允许 `/tpa 任意玩家 任意参数`，不会允许 `/tpall`、`/tpaevil`、`/minecraft:tpa` 或 `/essentials:tpa`。带命名空间的指令需要将完整名称单独加入白名单。参数按游戏指令原文发送，不进行 shell 执行或参数二次解析，也不额外限制子指令；整条指令遵守单行、最多 256 字符的传输限制，换行、制表符及其他控制字符会由后端拒绝。
+后端按第一个完整指令名匹配。白名单中带命名空间的名称需单独填写。黑名单中的 `/tpa` 会拦截 `/tpa`、`/minecraft:tpa` 和 `/essentials:tpa`，`/tpall` 是独立条目。黑名单中的 `/minecraft:tpa` 只匹配该完整名称。参数和参数中的子指令按原文发送。整条指令限单行 256 字符，换行、制表符和其他控制字符会由后端拒绝。
 
-AI 工具模式调用 `minecraft_command`，参数为 `{"command":"/tpa SomePlayer"}`；命令流模式使用 `{"commands":[{"op":"send_command","args":{"command":"/tpa SomePlayer"}}],"reply":""}`。实际调用及结果会显示在「对话追踪」。AI 最终文字回复和普通聊天接口不能携带以 `/` 开头的指令来绕过白名单。指令通过 Mod 的专用 `/command` 接口，在游戏主线程调用 Minecraft 的指令发送方法。
+AI 工具模式调用 `minecraft_command`，参数为 `{"command":"/tpa SomePlayer"}`。命令流模式使用 `{"commands":[{"op":"send_command","args":{"command":"/tpa SomePlayer"}}],"reply":""}`。实际调用及结果会显示在「对话追踪」。后端拒绝以 `/` 开头的最终文字回复和普通聊天消息。指令通过 Mod 的专用 `/command` 接口，在游戏主线程调用 Minecraft 的指令发送方法。
 
-调试接口 `POST /api/skills/minecraft_command` 接收 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`，多窗口时必须指定目标；所有参数与白名单均由后端重新校验。成功返回 `submitted: true` 只表示客户端已提交，实际游戏效果以服务器反馈为准，超时或结果不确定时不要自动重试。
+调试接口 `POST /api/skills/minecraft_command` 接收 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`，多窗口时必须指定目标。后端校验参数和当前指令限制。成功返回 `submitted: true` 只表示客户端已提交，实际游戏效果以服务器反馈为准，超时或结果不确定时不要自动重试。
 
-**需要更新 Mod 并完全退出、重启 Minecraft，同时重启 Node 控制台。** 构建命令为 `python minecraft-ai-mod/compile-manual.py`，随后运行 `minecraft-ai-mod/package-manual.ps1` 生成 JAR。验证：`node --test tests/minecraft-command.test.mjs tests/web-routing.test.mjs`、`python tests/test_command_bridge.py`。
+**需要更新 Mod 并完全退出、重启 Minecraft，同时重启 Node 控制台。** 构建命令为 `python ControlMe-Mod/compile-manual.py`，随后运行 `ControlMe-Mod/package-manual.ps1` 生成 JAR。验证：`node --test tests/minecraft-command.test.mjs tests/web-routing.test.mjs`、`python tests/test_command_bridge.py`。
 
 ## 本地开发调试
 
@@ -111,7 +111,7 @@ npm run dev
 如果蓝图放在 Minecraft 的 `.minecraft\schematics`，可以在启动前指定目录，不需要复制到项目中：
 
 ```powershell
-$env:MC_AI_BLUEPRINT_DIR = 'G:\Game\你的实例\.minecraft\schematics'
+$env:CONTROLME_BLUEPRINT_DIR = 'G:\Game\你的实例\.minecraft\schematics'
 npm run dev
 ```
 
@@ -120,7 +120,6 @@ npm run dev
 验证服务是否启动：
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:3210/health
 Invoke-RestMethod http://127.0.0.1:3210/api/status
 ```
 
@@ -137,7 +136,7 @@ src/
   bench/          Numen Bench 数据加载器
 tests/            Node、Python 和 Java 回归测试
 web/              控制台页面
-minecraft-ai-mod/ Fabric 客户端 Mod 工程
+ControlMe-Mod/ Fabric 客户端 Mod 工程
 minecraft-numen/  独立的 Numen Gradle 工程
 ```
 
@@ -148,7 +147,7 @@ minecraft-numen/  独立的 Numen Gradle 工程
 新版 Mod 将窗口登记到当前系统用户的共享目录，两个使用不同游戏目录的客户端也能被同一个控制台发现。
 
 ```text
-<userHome>\.minecraft-ai\windows\<instanceId>.json
+<userHome>\.controlme\windows\<instanceId>.json
 ```
 
 网页会列出所有仍能通过健康检查的实例。检测到多个实例时必须先选择目标窗口；后端会再次校验窗口 ID，避免前端传入过期或伪造的目标。
@@ -157,7 +156,7 @@ minecraft-numen/  独立的 Numen Gradle 工程
 
 用第二个账号启动安装了本 Mod 的 Minecraft 客户端，使用独立游戏目录并加入同一多人服务器。在控制台顶部按账号名选择伴侣窗口，到自动回复设置保存。后端绑定该账号并读取其窗口的聊天日志。重启客户端后，后端会匹配同一账号的窗口并恢复相应服务器的记忆。
 
-启用自动回复后，在同一服务器的聊天中输入 `@MinecraftAI 砍树`（使用设置中的触发名），默认采集 16 块原木或菌柄。也可以直接发 `@MinecraftAI 砍64块金合欢木头`。如果先发 `@MinecraftAI 砍64块木头`，同一玩家可在两分钟内回复 `@MinecraftAI 金合欢` 补充树种。后端接单后在后台采集，按背包净增量验收，任务进度可通过 `GET /api/tasks` 查看。
+启用自动回复后，在同一服务器的聊天中输入 `@ControlMe 砍树`（使用设置中的触发名），默认采集 16 块原木或菌柄。也可以直接发 `@ControlMe 砍64块金合欢木头`。如果先发 `@ControlMe 砍64块木头`，同一玩家可在两分钟内回复 `@ControlMe 金合欢` 补充树种。后端接单后在后台采集，按背包净增量验收，任务进度可通过 `GET /api/tasks` 查看。
 
 在单人存档中，选择自己的 Minecraft 窗口并启用自动回复，即可用同样的 `@触发名 砍树` 指令。任务按本地账号、存档和维度隔离。此功能需要更新 Mod 和控制台后端。
 
@@ -170,24 +169,27 @@ minecraft-numen/  独立的 Numen Gradle 工程
 命令行查看窗口：
 
 ```bat
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs windows
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs windows
 ```
 
-## 安装 26.2 Mod
+## 构建和安装 Fabric Mod
 
-当前 26.2 没有可用的 Yarn/官方 Loom mappings，因此 Mod 使用实际 26.2 游戏 jar 和 Java 25 直接编译。已经构建的文件为：
+将 `JAVA_HOME` 指向 JDK 25，在 PowerShell 中按所需的 Minecraft 版本构建。省略 `-Pminecraft_version` 时，默认构建 26.2。
 
-```text
-minecraft-ai-mod\build\libs\minecraft-ai-0.2.0.jar
+```powershell
+cd ControlMe-Mod
+.\gradlew.bat build '-Pminecraft_version=26.3'
 ```
 
-PCL 使用自定义 `--gameDir` 时，Mod 必须放到版本目录下的 `mods`：
+构建产物位于 `ControlMe-Mod\build\<Minecraft版本>\libs\ControlMe-<Minecraft版本>-0.3.0.jar`。将对应的 JAR 和同版本的 Fabric API 放入客户端实际使用的 `<gameDir>\mods`，并移出其中旧版的 ControlMe JAR。PCL 开启版本隔离时，`<gameDir>` 是对应的版本目录。
 
-```text
-<gameDir>\mods\minecraft-ai-0.2.0.jar
+在项目根目录也可用安装脚本替换并备份旧 JAR。
+
+```powershell
+.\scripts\install-mod.ps1 -MinecraftVersion '26.3' -ModsDirectory 'G:\path\to\26.3\mods'
 ```
 
-替换 jar 后必须完全退出并重新启动 Minecraft，Mod 启动后才会创建窗口注册文件。
+替换 JAR 后完全退出并重新启动 Minecraft。控制台的窗口标题会显示当前游戏版本。
 
 ## API
 
@@ -229,7 +231,7 @@ PCL 使用自定义 `--gameDir` 时，Mod 必须放到版本目录下的 `mods`�
 
 自动回复成功后，后端会把本次用户问题、助手回答和技能结果保存为一条“待审核经验”，文件位于 `data\experiences.json`。待审核经验不会进入模型上下文；在网页左侧“经验学习”中审核通过后，系统才会按聊天内容检索并注入相关经验。经验只能影响回答内容和表达，不能改变安全策略、窗口选择、技能参数上限或执行权限。
 
-也可以在游戏中发送明确反馈：`@MinecraftAI 记住这条` 或 `@MinecraftAI 以后都这样：先观察实时状态再回答` 会启用最近一条经验；`@MinecraftAI 回答错了` 会停用最近一条经验。后端只识别这些明确命令，不根据模型自行判断学习结果。经验接口为 `GET/POST/PUT/DELETE /api/experiences`、`POST /api/experiences/:id/approve`、`POST /api/experiences/:id/reject` 和 `POST /api/experiences/feedback`。
+也可以在游戏中发送明确反馈：`@ControlMe 记住这条` 或 `@ControlMe 以后都这样：先观察实时状态再回答` 会启用最近一条经验；`@ControlMe 回答错了` 会停用最近一条经验。后端只识别这些明确命令，不根据模型自行判断学习结果。经验接口为 `GET/POST/PUT/DELETE /api/experiences`、`POST /api/experiences/:id/approve`、`POST /api/experiences/:id/reject` 和 `POST /api/experiences/feedback`。
 
 Agent 技能协议见 [skill.md](skill.md)。当前技能包括：`minecraft_inventory` 读取非空背包槽位，`minecraft_environment` 读取位置、状态、附近实体和周边方块。Node 接口分别为 `GET /api/skills/minecraft_inventory` 和 `GET /api/skills/minecraft_environment`，命令行入口分别为 `inventory` 和 `environment`。
 
@@ -237,11 +239,13 @@ Agent 技能协议见 [skill.md](skill.md)。当前技能包括：`minecraft_inv
 
 ## 挖矿工具选择
 
-聊天中的 `@MinecraftAI 开始挖矿` 或 `@MinecraftAI 挖 8 块铁矿` 由后端直接启动后台寻矿（使用已配置的触发名）。它按矿簇和站位覆盖量选择路线，到达后复扫确认，结束时按背包增量回报。扫描受「参数设置」上限约束。用 `@MinecraftAI 停止挖矿` 取消，或用 `@MinecraftAI 挖附近` 显式使用旧版近距离模式。
+聊天中的 `@ControlMe 开始挖矿` 或 `@ControlMe 挖 8 块铁矿` 由后端直接启动后台寻矿（使用已配置的触发名）。它按矿簇和站位覆盖量选择路线，到达后复扫确认，结束时按背包增量回报。扫描受「参数设置」上限约束。用 `@ControlMe 停止挖矿` 取消，或用 `@ControlMe 挖附近` 显式使用旧版近距离模式。
 
 自动寻矿从当前站位批量估算局部路径，按「走路、开路、挖掘、拾取的预计总耗时 ÷ 预计可采矿块数」选站。走路路线避开未加载区块、液体和危险落点，跳跃与落地计入预计耗时。只估算能明确露出目标的单块遮挡；行动前核验，挖开后重算。任务进度保留所选站位和评分明细。此功能需要同时更新 Mod 与控制台后端。
 
 自动寻矿会比较绕行与清除附近挡路方块后的完整路线耗时，把破坏方块的时间计入成本。只有预计明显省时，且经过 Mod 复核，才会逐块清理、重新规划；普通路线走不通时仍可有限开路。开路仅考虑可见、够得着的普通挡路方块，每次任务最多八块。探索航点按实际距离计算，对角移动也遵守单次 32 格的限制。单个航点超距或区块未加载时改试其他航点。
+
+自动寻矿可从矿石正上方逐格下挖。手边没有可直接采的矿时，优先考虑已确认安全的脚下破块；找不到常规采矿站位时，Mod 也会报价附近可走到的下挖站位，靠近格心后重新检查。草方块可以作为直挖的覆盖层。Mod 每次检查落点有稳固支撑、净空且无液体，确认落地后才继续扫描。覆盖层与矿石计入任务总破块上限。直挖被拒绝时，任务进度记录最近一次拒绝原因；符合条件的目标仍可尝试侧向台阶。
 
 寻矿也会比较「垫高高」方案。临时方块按每块 0.1 秒计入预计放置成本，拆除另计。Mod 从真实背包中选足量的低价值安全方块（如地狱岩、泥土、圆石），没有合适材料就跳过垫高方案。每次垫高只计一个矿石目标，挖完回收垫块，再规划下一块。
 
@@ -249,23 +253,23 @@ Agent 技能协议见 [skill.md](skill.md)。当前技能包括：`minecraft_inv
 
 Mod 在客户端主线程执行方块交互。在交互距离内，挖掘和放置可以保留个人背包。需要行走时，Mod 会关闭可用 Esc 退出的普通容器。游戏暂停、光标上有物品或当前界面需要手动处理时，任务会提示具体原因。
 
-当 Mod 正在控制当前窗口时，游戏顶部中央会显示任务提示，标明移动、挖掘、放置、建造、合成或跟随等状态。寻路和移动时显示本次目标终点的 X、Y、Z。打开聊天框会暂缓自动移动，关闭后继续，仍遵守移动超时限制。等待或暂停时显示黄色提示；任务结束后自动隐藏，手动操作不会触发。此 HUD 使用 Minecraft 26.2 的 Fabric API。
+当 Mod 正在控制当前窗口时，游戏顶部中央会显示任务提示，标明移动、挖掘、放置、建造、合成或跟随等状态。寻路和移动时显示本次目标终点的 X、Y、Z。打开聊天框会暂缓自动移动，关闭后继续，仍遵守移动超时限制。等待或暂停时显示黄色提示，任务结束后自动隐藏。手动操作不会触发提示。
 
 高处方块够不到时，放置、破坏和蓝图施工可以在安全站位使用「垫高高」：从背包中选低价值的安全方块，最多向上垫四层，处理目标后逐层拆除临时方块并落回地面。无安全落点或垫块状态变化时停止，任务结果会报告未确认回收的坐标。普通跟随和移动不会建垫块。
 
 ## 跟随玩家
 
-新增 `minecraft_players`（识别附近玩家）和 `minecraft_follow`（选择并持续跟随）。聊天输入 `@MinecraftAI 跟随`，AI 会先识别 32 格内的其他玩家，多人时选择最近的一位并锁定 UUID；也可使用 `跟随 Steve`、`跟随我` 和 `停止跟随`。靠近后保持约 3 格距离，目标继续移动时恢复跟随；与挖矿任务互斥。Mod 会在周围 12 格内进行局部寻路：一格台阶跳跃通过，两格及以上障碍绕行，小于四格的落差允许直接下落（可能受到摔落伤害），四格及以上落差避开；现在支持下楼梯和连续下降。支持半砖、楼梯和连续台阶，不再因目标总高度差超过三格直接停止；无可通行路线持续 5 秒后停止。世界状态面板新增“无视周围安全行走”按钮，打开后允许通过危险方块并接受更大的下落风险，仍保留实体碰撞和生命状态检查。
+新增 `minecraft_players`（识别附近玩家）和 `minecraft_follow`（选择并持续跟随）。聊天输入 `@ControlMe 跟随`，AI 会先识别 32 格内的其他玩家，多人时选择最近的一位并锁定 UUID；也可使用 `跟随 Steve`、`跟随我` 和 `停止跟随`。靠近后保持约 3 格距离，目标继续移动时恢复跟随；与挖矿任务互斥。Mod 会在周围 12 格内进行局部寻路：一格台阶跳跃通过，两格及以上障碍绕行，小于四格的落差允许直接下落（可能受到摔落伤害），四格及以上落差避开；现在支持下楼梯和连续下降。支持半砖、楼梯和连续台阶，不再因目标总高度差超过三格直接停止；无可通行路线持续 5 秒后停止。世界状态面板新增“无视周围安全行走”按钮，打开后允许通过危险方块并接受更大的下落风险，仍保留实体碰撞和生命状态检查。
 
 接口为 `GET /api/skills/minecraft_players`、`POST/GET /api/skills/minecraft_follow` 和 `POST /api/skills/minecraft_follow/stop`；参数限制、状态和命令行示例见 [skill.md](skill.md)。替换构建的 Mod jar 后，完全退出并重启 Minecraft，同时重启控制台使新技能生效。
 
-新增 `minecraft_teleport` 传送技能。玩家在聊天中发送 `@MinecraftAI 传送到我这里来`、`@MinecraftAI tp 到我这里` 或 `@MinecraftAI 传送过来` 时，后端从聊天前缀解析真实玩家 ID，并通过 Mod 发送 `/tpa 玩家ID`。不会接受消息正文中的任意目标 ID，也不会执行疑问句或取消指令。接口为 `POST /api/skills/minecraft_teleport`，参数为 `windowId` 和经过后端校验的 `targetName`。
+新增 `minecraft_teleport` 传送技能。玩家在聊天中发送 `@ControlMe 传送到我这里来`、`@ControlMe tp 到我这里` 或 `@ControlMe 传送过来` 时，后端从聊天前缀解析真实玩家 ID，并通过 Mod 发送 `/tpa 玩家ID`。不会接受消息正文中的任意目标 ID，也不会执行疑问句或取消指令。接口为 `POST /api/skills/minecraft_teleport`，参数为 `windowId` 和经过后端校验的 `targetName`。
 
-验证命令：`node --test tests/follow.test.mjs`、`python tests/test_follow_navigation.py`；Mod 编译：`python minecraft-ai-mod/compile-manual.py`。
+验证命令：`node --test tests/follow.test.mjs`、`python tests/test_follow_navigation.py`；Mod 编译：`python ControlMe-Mod/compile-manual.py`。
 
 ## 日志路径
 
-默认日志使用当前整合包的 `logs\latest.log`。如果启动器目录不同，可以设置 `MC_LOG_PATH`；控制台端口可通过 `MC_DASHBOARD_PORT` 修改。
+默认日志使用当前整合包的 `logs\latest.log`。如果启动器目录不同，可以设置 `CONTROLME_LOG_PATH`；控制台端口可通过 `CONTROLME_DASHBOARD_PORT` 修改。
 
 ## 统一事件与任务状态
 

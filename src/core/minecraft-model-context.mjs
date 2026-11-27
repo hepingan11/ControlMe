@@ -10,7 +10,7 @@ function taskSummary(task) {
   return {
     ...pick(task, ["id", "kind", "status", "updatedAt"]),
     target: pick(task.target, ["name", "itemId", "quantity", "blueprintName", "blocks"]),
-    progress: pick(task.progress, ["state", "stage", "collected", "broken", "blocksBroken", "placed", "produced", "requestedQuantity", "inventoryVerified", "recoveryRequired"]),
+    progress: pick(task.progress, ["state", "stage", "collected", "broken", "blocksBroken", "placed", "produced", "requestedQuantity", "inventoryVerified", "recoveryRequired", "strikes", "shots", "blocksRaised", "defeatedCount", "weapon", "message"]),
     failure: task.failure ? { ...pick(task.failure, ["category", "retryable"]), reason: String(task.failure.reason ?? "").slice(0, 240) } : null,
   };
 }
@@ -44,6 +44,12 @@ function summarizeScan(result) {
 export function modelToolResult(name, result, windowId) {
   if (result?.executionError || result?.ok === false || result?.cancelled) return result;
   if (name === "minecraft_scan_blocks" && Array.isArray(result?.blocks)) return summarizeScan(result);
+  if (name === "minecraft_combat_targets" && Array.isArray(result?.targets)) {
+    const closestByType = new Map();
+    for (const target of result.targets) if (!closestByType.has(target.type)) closestByType.set(target.type, target);
+    const targets = [...new Set([...closestByType.values(), ...result.targets])].slice(0, 24);
+    return { ...result, targets, truncated: targets.length < result.targets.length };
+  }
   if (name === "minecraft_tasks") {
     if (Array.isArray(result?.tasks)) return { ok: true, tasks: summarizeTasks(result.tasks, windowId) };
     if (result?.id || result?.task) {

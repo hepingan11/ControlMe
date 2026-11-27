@@ -1,6 +1,6 @@
-# Minecraft AI 技能协议
+# ControlMe 技能协议
 
-这个文件是 Minecraft AI Agent 的技能清单。Agent 需要先判断用户意图，再调用后端技能接口获取事实；不能根据猜测编造游戏状态。所有技能调用都必须经过 Node 后端，Node 后端会校验参数、窗口 ID 和 Mod 的本地认证令牌。
+这个文件是 ControlMe Agent 的技能清单。Agent 需要先判断用户意图，再调用后端技能接口获取事实；不能根据猜测编造游戏状态。所有技能调用都必须经过 Node 后端，Node 后端会校验参数、窗口 ID 和 Mod 的本地认证令牌。
 
 ## 调用规则
 
@@ -61,7 +61,7 @@ GET http://127.0.0.1:3210/api/skills/minecraft_inventory?windowId=<窗口ID>
 命令行调试调用：
 
 ```bat
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs inventory --window-id <窗口ID>
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs inventory --window-id <窗口ID>
 ```
 
 如果当前 Minecraft 是在新增技能之前启动的，需要先完全退出并重新启动客户端，让 26.2 Mod 加载新的 `/inventory` 接口。
@@ -86,7 +86,7 @@ GET http://127.0.0.1:3210/api/skills/minecraft_environment?windowId=<窗口ID>
 命令行调试调用：
 
 ```bat
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs environment --window-id <窗口ID>
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs environment --window-id <窗口ID>
 ```
 
 这是只读技能，不会移动玩家、修改方块或操作实体。调用前同样必须遵守多窗口选择规则，并且需要重启 Minecraft 使 Mod 加载新的 `/environment` 接口。
@@ -101,9 +101,13 @@ node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs environment --window-id <�
 
 语音回答不是一个让 Agent 自行调用的游戏技能，而是自动回复的可选输出通道。后台设置中的“同步语音回答”开启后，Node 先发送文字，再生成 16 位 PCM WAV，随后通过目标窗口的 Mod API `POST /voice` 播放。播放方式可选 `local`（Plasmo Voice LoopbackSource 本机播放）或 `microphone`（通过 Plasmo Voice 的编码器和 UDP 上行链路模拟麦克风，服务器和附近玩家按正常语音规则处理）。语音提供商可以选择 OpenAI 兼容 `/audio/speech`，也可以选择 VoiceRSS 免费接口；VoiceRSS 需要用户自行注册免费 API Key，每天 350 次，中文参数使用 `hl=zh-cn`、`v=Luli`。Mod 会再次校验 WAV 头、采样格式、时长和 4 MB 大小限制。语音接口使用和聊天接口相同的窗口 Bearer token；服务器未连接语音、玩家被静音、权限不足或 Plasmo Voice 不可用时，文字回复仍会保留，状态中会报告语音错误。
 
-## 技能：minecraft_mining（第一阶段）
+## 技能：minecraft_mining
 
-用途：在指定 Minecraft 窗口中执行有限的目标方块挖掘任务。第一阶段只扫描玩家周围已加载、距离不超过 5 格的目标方块；发现目标后会朝目标短距离移动，进入可挖掘距离后破坏目标方块。没有目标时保持原地等待，不会主动搜索、随机走路或扩大扫描范围；不负责回家或自动存箱子。
+模型通过 `{"action":"start","targetBlocks":["minecraft:iron_ore","minecraft:deepslate_iron_ore"],"quantity":8}` 提交后台寻矿。后端返回任务 ID，并持续扫描、规划路线、挖掘、拾取和核验背包里的矿物增量。`targetBlocks` 和 `quantity` 可省略，默认按当前维度找矿，目标为新增 8 个掉落物。
+
+模型通过 `{"action":"status"}` 查询当前窗口运行中或最近一次的挖矿任务，也可传入 `taskId` 查询指定记录。回复中的任务包含目标、采集进度、完成状态和失败原因。
+
+下方 HTTP 和命令行示例用于手动启动附近挖矿。该模式在玩家周围 5 格内搜索已加载的目标方块，靠近后挖掘，找不到目标时原地等待。
 
 开始任务：
 
@@ -134,7 +138,7 @@ Content-Type: application/json
 {"windowId":"<窗口ID>"}
 ```
 
-所有挖矿入口（聊天、HTTP、命令行）都会先调用背包识别 `/inventory`，识别快捷栏、主背包和副手中未损坏的镐，按 **下界合金镐 → 钻石镐 → 铁镐 → 金镐 → 石镐 → 木镐** 排序，依据物品 ID 而非显示名称选择。同材质优先保留当前手持镐，其次优先快捷栏，再按槽位排序。没有可用镐时直接返回错误，不启动任务。背包接口会附带 `damage`、`maxDamage` 和 `broken` 字段；Node 会检查 Mod 是否支持 `pickaxe_priority_v1`，旧 Mod 必须更新重启后才允许启动新的自动挖矿任务。
+附近挖矿启动前调用 `/inventory`，识别快捷栏、主背包和副手中未损坏的镐，按 **下界合金镐 → 钻石镐 → 铁镐 → 金镐 → 石镐 → 木镐** 排序，依据物品 ID 选择。同材质优先保留当前手持镐，其次优先快捷栏，再按槽位排序。没有可用镐时直接返回错误。背包接口会附带 `damage`、`maxDamage` 和 `broken` 字段，Node 启动前会检查 Mod 是否支持 `pickaxe_priority_v1`。
 
 Mod 在游戏主线程重新读取背包并独立验证工具，不信任 Node 的旧快照或外部传入的工具选择。选中的镐不在快捷栏时，通过正常的槽位交换移入空快捷栏；快捷栏满时与当前槽交换，原物品回到镐子的来源槽位。交换后同步手持槽，短暂等待再开始移动或挖掘。每次挖掘前重新检查镐子及方块采集要求：只在能正确采集目标的镐中按上述优先级选择，例如金镐不能正确采集铁矿时可改用石镐；没有兼容的镐则停止，避免丢失矿物产物。工具损坏或背包变化后会重新选择。容器/游戏界面打开、鼠标携带物品或交换失败时不会继续挖掘。
 
@@ -143,14 +147,14 @@ Mod 在游戏主线程重新读取背包并独立验证工具，不信任 Node �
 命令行调试：
 
 ```bat
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs mine --window-id <窗口ID> --targets=minecraft:iron_ore,minecraft:coal_ore --quantity=8 --minutes=2 --max-blocks=32
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs mining-status --window-id <窗口ID>
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs mining-stop --window-id <窗口ID>
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs mine --window-id <窗口ID> --targets=minecraft:iron_ore,minecraft:coal_ore --quantity=8 --minutes=2 --max-blocks=32
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs mining-status --window-id <窗口ID>
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs mining-stop --window-id <窗口ID>
 ```
 
 ## 技能：minecraft_explore_for_ore
 
-这是后端维护的有限 AgentLoop，用于“去附近寻找并采集矿物”。参数为 `targetBlocks`（可选，默认包含煤、铁、铜、金、红石、青金石、钻石、绿宝石、下界石英矿和远古残骸及其深层变体）、`quantity`（需要新增的掉落物数量，1–256）、`maxMinutes`（0–15）、`maxBlocks`（1–512）、`maxExplorationSteps`（1–32）、`scanRadius`（4–16）和 `returnWhenFull`。
+后端寻矿程序，供 `minecraft_mining` 和调试接口调用。调试参数包括 `targetBlocks`（可选，按维度默认选择矿石）、`quantity`（需要新增的掉落物数量，1–256）、`maxMinutes`（大于 0，最多 15）、`maxBlocks`（0–512）、`maxExplorationSteps`（1–32）、`scanRadius`（4–16）和 `returnWhenFull`。`/parameters` 的「最大挖掘方块数」默认是 64，矿石和开路方块合计。设为 0 表示不限破块总数。调试请求可以指定更低的上限。
 
 每轮按以下顺序执行：读取位置和背包；半径 8 再到配置半径扫描当前已加载区块；选择可见且可达的目标，或靠近被遮挡目标的安全观察点后重新扫描；使用正常移动和原版挖掘；重新读取背包确认掉落；数量不足时继续扫描。当前区域没有目标时，后端选择有限探索航点，正常步行加载新区域后再次扫描。
 
@@ -173,7 +177,7 @@ GET http://127.0.0.1:3210/api/skills/minecraft_observe?windowId=<窗口ID>
 命令行调试：
 
 ```bat
-node F:\Project\MinecraffAI\minecraft-chat-bridge.mjs observe --window-id <窗口ID>
+node F:\Project\ControlMe\ControlMe-chat-bridge.mjs observe --window-id <窗口ID>
 ```
 
 返回数据中的 `observation.observedAt` 表示采样时间，`observation.state.activity` 表示当前行为，例如 `idle`、`moving`、`breaking`、`mining` 或 `disconnected`。Agent 必须优先使用该技能返回的事实回答当前状态，不能根据历史对话猜测。自动回复在每次触发时都会注入一份新的 `<game_context>`。
@@ -248,11 +252,11 @@ Mod 在周围 12 格内按实际碰撞形状进行局部寻路，每次最多展
 
 游戏聊天示例（触发名称按设置替换）：
 
-- `@MinecraftAI 跟随`：识别附近玩家并自动选择最近的一位。
-- `@MinecraftAI 跟随 Steve`：跟随指定玩家。
-- `@MinecraftAI 跟随我`：从聊天发话者名称匹配附近玩家。
-- `@MinecraftAI 停止跟随`：停止并松开移动按键。
-- `@MinecraftAI 你在跟随谁`：只读取实时状态，不启动新任务。
+- `@ControlMe 跟随`：识别附近玩家并自动选择最近的一位。
+- `@ControlMe 跟随 Steve`：跟随指定玩家。
+- `@ControlMe 跟随我`：从聊天发话者名称匹配附近玩家。
+- `@ControlMe 停止跟随`：停止并松开移动按键。
+- `@ControlMe 你在跟随谁`：只读取实时状态，不启动新任务。
 
 AI 必须依据 `follow` 和 `selection` 报告实际选择的玩家及状态；若有 `executionError` 或任务已结束，必须报告原因，不能声称仍在跟随。
 
@@ -261,34 +265,34 @@ AI 必须依据 `follow` 和 `selection` 报告实际选择的玩家及状态；
 命令行调试：
 
 ```bat
-node minecraft-chat-bridge.mjs players --window-id <窗口ID>
-node minecraft-chat-bridge.mjs follow --window-id <窗口ID>
-node minecraft-chat-bridge.mjs follow --window-id <窗口ID> --player=Steve --distance=3 --minutes=10
-node minecraft-chat-bridge.mjs follow-status --window-id <窗口ID>
-node minecraft-chat-bridge.mjs follow-stop --window-id <窗口ID>
+node ControlMe-chat-bridge.mjs players --window-id <窗口ID>
+node ControlMe-chat-bridge.mjs follow --window-id <窗口ID>
+node ControlMe-chat-bridge.mjs follow --window-id <窗口ID> --player=Steve --distance=3 --minutes=10
+node ControlMe-chat-bridge.mjs follow-status --window-id <窗口ID>
+node ControlMe-chat-bridge.mjs follow-stop --window-id <窗口ID>
 ```
 
-替换 `minecraft-ai-mod/build/libs/minecraft-ai-0.2.0.jar` 后需要完全退出并重启 Minecraft，同时重启 Node 控制台，才能加载新增接口和聊天技能。
+替换 `ControlMe-Mod/build/libs/ControlMe-0.3.0.jar` 后需要完全退出并重启 Minecraft，同时重启 Node 控制台，才能加载新增接口和聊天技能。
 
 ## 技能：minecraft_command
 
 通过 `minecraft_command` 提交一条 Minecraft 游戏指令：`{"command":"/tpa SomePlayer"}`。命令流模式为 `{"commands":[{"op":"send_command","args":{"command":"/tpa SomePlayer"}}],"reply":""}`。
 
-后台设置 `commandWhitelist` 决定允许的完整指令名，默认 `["/tpa"]`；列表清空后禁用。执行时由后端读取最新白名单，模型传入自己的白名单不能授权。只匹配第一个空格前的完整指令名，参数自由填写，不对参数中的子指令另做限制。`/tpa` 不授权 `/tpall`、`/tpaevil` 或 `/minecraft:tpa`；命名空间需要单独加入白名单。指令名规范为小写，后续参数按原文发送，整条指令必须为单行、最多 256 字符，不允许换行或控制字符。
+指令执行以最新的后台配置为准。白名单模式仅允许 `commandWhitelist` 中的完整指令名，默认允许 `/tpa`，空名单禁用全部指令。黑名单模式拦截 `commandBlacklist` 中的指令名，空名单允许所有格式有效的指令。黑名单中的 `/tpa` 也拦截 `/minecraft:tpa` 等同名命名空间形式。后端检查第一个完整指令名，参数（含子指令）按原文发送。指令名统一为小写，整条指令限单行 256 字符，禁止换行和控制字符。
 
 只为用户请求的动作调用该工具。普通文字回复不能以 `/` 开头来代替工具调用。成功结果的 `submitted: true` 只确认客户端提交，不证明服务器接受或游戏效果完成；检查游戏反馈后再报告效果。超时或已提交的指令不能自动重放。
 
-调试接口为 `POST /api/skills/minecraft_command`，请求体 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`。窗口认证、指令格式及白名单校验均在后端；需要带 `/command` 指令桥的新 Mod 并完全重启 Minecraft。
+调试接口为 `POST /api/skills/minecraft_command`，请求体 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`。后端负责窗口认证、指令格式和当前名单的校验。指令提交需要 Mod 支持 `/command` 接口。
 
 ## 技能：minecraft_teleport
 
 传送技能只接受明确的“传送到我这里”请求，并从聊天格式的发话者字段取得目标玩家 ID。支持：
 
-- `@MinecraftAI 传送到我这里来`
-- `@MinecraftAI tp 到我这里`
-- `@MinecraftAI 传送过来`
+- `@ControlMe 传送到我这里来`
+- `@ControlMe tp 到我这里`
+- `@ControlMe 传送过来`
 
-后端会校验玩家 ID，只发送固定格式的 `/tpa 玩家ID`，并重新检查当前后台白名单是否允许 `/tpa`。专用传送工具不会使用消息正文提供的任意目标，也不会执行疑问句、取消句或模型生成的任意命令。无法识别发话者时返回错误，不会猜测目标。其他已授权指令及自由参数使用 `minecraft_command`。
+后端会校验玩家 ID，只发送固定格式的 `/tpa 玩家ID`，并按当前指令限制校验 `/tpa`。专用传送工具不会使用消息正文提供的任意目标，也不会执行疑问句、取消句或模型生成的任意命令。无法识别发话者时返回错误。其他已授权指令及自由参数使用 `minecraft_command`。
 
 手动接口：
 
@@ -302,7 +306,7 @@ Content-Type: application/json
 命令行也可以使用后端同样的校验发送请求：
 
 ```bat
-node minecraft-chat-bridge.mjs tp --window-id <窗口ID> --player=Alex
+node ControlMe-chat-bridge.mjs tp --window-id <窗口ID> --player=Alex
 ```
 ## 统一任务状态
 
@@ -366,13 +370,19 @@ node minecraft-chat-bridge.mjs tp --window-id <窗口ID> --player=Alex
 
 `minecraft_chop_tree` scans loaded, rooted logs with a natural canopy within the configured range. It skips logs beside planks, groups matching trunks, prioritizes reachable clusters, and works from the top down. The Mod rechecks the canopy before breaking; drops are collected in batches and verified in the inventory. `quantity` is the requested additional count of log items (1-256); `maxMinutes` is limited to 15 and `maxBlocks` counts log blocks broken.
 
+## 技能：minecraft_litematica_placements
+
+通过无参数的只读工具查询当前 Minecraft 窗口的 Litematica 放置列表。每项包含投影 ID、显示名、文件名、世界原点、旋转、镜像、启用和渲染状态及子区域。以返回的维度解释世界坐标，通过 `selectedId` 匹配选中的投影。`selectedId` 为空表示当前未选中投影，`fileName` 为空表示该投影没有关联的磁盘文件。`schematicPath` 表示文件在当前实例 `schematics` 下的相对路径。
+
+命令流操作名为 `litematica_placements`。HTTP 接口为 `GET /api/skills/minecraft_litematica_placements`，多窗口时通过查询参数 `windowId` 指定窗口。
+
 ## 技能：minecraft_build_blueprint
 
-使用后端受限蓝图目录（`MC_AI_BLUEPRINT_DIR`，默认 `data/blueprints`；多个目录可用 `MC_AI_BLUEPRINT_DIRS`）中的 `.litematic` 文件建造房屋或其他结构。开始前先调用 `minecraft_blueprints` 获取实际文件名；调用建造工具前还必须先观察玩家位置和 `dimension`，并明确提供 `origin`；`rotation` 只能是 0、90、180、270。蓝图解析、区域尺寸、调色板、方块数量和路径安全均由后端校验，文件名不能穿越目录，单文件最大 64 MB，默认最多 32768 个非空气方块。
+从后端配置的蓝图目录及当前实例的 `schematics` 读取 `.litematic` 文件。按文件建造前，通过 `minecraft_blueprints` 获取实际相对路径，提供 `dimension` 和 `origin`。打印已放置的投影时，通过 `minecraft_litematica_placements` 获取选中投影，将 `schematicPath` 作为 `name`，并提供 `placementId`、投影原点和维度。由后端核对这些数据。已放置投影支持整体无旋转、无镜像且子区域没有改动的情况。后端校验文件路径、区域尺寸和调色板，单文件最大 64 MB，默认最多 32768 个非空气方块。
 
-执行流程是：读取 Litematic → 统计材料并读取真实背包 → 检查当前世界差异 → 低层和实体方块优先 → 选择已有支撑面 → 走到目标附近 → 重新读取目标 → 调用真实放置接口 → 读回成功后更新任务进度。目标位置已有不可替换方块时默认拒绝；只有用户明确传入 `allowBreaking: true` 才会用正常挖掘接口清障。材料不足默认在开工前拒绝，`allowPartial: true` 可先按现有材料施工，耗尽时保留已完成进度并以可续跑失败返回。
+默认用背包现有材料开工，按低层优先处理目标。每次放置前检查世界、背包和支撑面，放置后读回方块状态。缺材料或支撑的方块先跳过，有新进展后会再检查这些位置。返回 `state: "partial"` 时，报告已完成和剩余方块数、缺料清单与等待支撑的数量。任务已暂停，补料后可使用任务 ID 续跑。只有用户要求先备齐材料时才设置 `allowPartial: false`，只有用户明确授权清障时才设置 `allowBreaking: true`。
 
-蓝图任务会写入统一任务状态，支持 `minecraft_build_status` 查询、`minecraft_build_stop` 停止，以及 `minecraft_tasks` 的 `resume` 续跑。施工计划一次发送给 Mod，由 Mod 内部 tick 队列执行移动、清障、支撑判断和放置，避免逐方块 HTTP 往返。停止或断线不会回滚已经放置的方块，续跑会重新读取蓝图和世界差异并跳过已完成目标。放置请求携带完整 `blockState`，Mod 会按朝向调整玩家视角并在放置后逐属性读回校验；无法通过原版交互还原的特殊状态会明确失败，不会把近似状态报告为成功。液体和危险方块不会被自动放置。
+蓝图任务会写入统一任务状态，支持 `minecraft_build_status` 查询、`minecraft_build_stop` 停止，以及 `minecraft_tasks` 的 `resume` 续跑。施工计划一次发送给 Mod，由 Mod 内部 tick 队列执行移动、清障、支撑判断和放置，避免逐方块 HTTP 往返。续跑时重新读取蓝图和世界差异，跳过已完成目标。Mod 根据完整 `blockState` 预判放置结果，选好点击面、落点和视角后再操作。楼梯转角在这一轮施工结束时复查。部分施工暂停时，`awaitingState` 记录待调整的同类方块和还未形成的楼梯转角。
 
 示例：
 

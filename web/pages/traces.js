@@ -4,7 +4,7 @@ const labels = { running: "进行中", success: "已完成", warning: "部分失
 const duration = (ms) => ms < 1000 ? `${Math.max(0, ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} 分 ${Math.floor(ms % 60_000 / 1000)} 秒`;
 const time = (value) => new Date(value).toLocaleTimeString("zh-CN", { hour12: false });
 
-export function createPage(root, { escapeHtml, showToast }) {
+export function createPage(root, { state, escapeHtml, showToast }) {
   const $ = (selector) => root.querySelector(selector);
   let traces = [];
   let selectedId = new URLSearchParams(location.search).get("trace");
@@ -133,6 +133,13 @@ export function createPage(root, { escapeHtml, showToast }) {
   }
 
   async function refresh() {
+    const automation = state.automation;
+    const chatStatus = $("#traceChatStatus");
+    const config = automation?.config;
+    const chatError = automation?.status?.chatError;
+    chatStatus.hidden = !config;
+    chatStatus.textContent = !config ? "" : !config.enabled ? "自动回复未启用"
+      : chatError ? `自动回复未监听聊天。${chatError}。当前触发词 @${config.triggerName}` : `游戏内触发词 @${config.triggerName}`;
     active = true;
     openStream();
     if (refreshing) { queued = true; return refreshing; }

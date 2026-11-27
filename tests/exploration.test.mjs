@@ -310,6 +310,32 @@ test("寻矿工具注册到 ToolRegistry 并保持后端执行器边界", async 
   assert.ok(queue.recent(100).some((event) => event.type === "agent.task_progress" && event.data.kind === "ore_exploration"));
 });
 
+test("配置为 0 时可挖过 64 块，有限配置约束调试请求", async () => {
+  const registry = new ToolRegistry();
+  let limit = 0;
+  let broken = 0;
+  registerExplorationTools(registry, { getMaxBlocks: () => limit, api: {
+    async getEnvironment() { return { dimension, position: { x: broken, y: 64, z: 0 } }; },
+    async getInventory() { return { items: [{ itemId: "minecraft:raw_iron", count: broken }] }; },
+    async scanBlocks() {
+      return { dimension, blocks: [{ x: broken + 1, y: 64, z: 0, blockId: iron, visible: true, inReach: true }] };
+    },
+    async breakBlock() {
+      broken++;
+      return { action: { state: "completed", changed: true } };
+    },
+  } });
+  const run = (args) => registry.invoke("minecraft_explore_for_ore", { targetBlocks: [iron], quantity: 65, ...args },
+    { window: { id: "window-1" } });
+  const unlimited = await run({});
+  assert.equal(unlimited.ok, true, unlimited.executionError);
+  assert.equal(unlimited.blocksBroken, 65);
+  limit = 2;
+  const limited = await run({ maxBlocks: 0 });
+  assert.equal(limited.failure.category, "limit_reached");
+  assert.equal(limited.progress.blocksBroken, 2);
+});
+
 
 test("空报价保留矿石目标，绕行受阻后可以核验并开路", async () => {
   const calls = [];
@@ -369,6 +395,413 @@ test("空报价保留矿石目标，绕行受阻后可以核验并开路", async
   assert.ok(calls.includes("break:minecraft:stone"));
   assert.ok(calls.includes("break:minecraft:iron_ore"));
   assert.ok(calls.filter((item) => item === "move:4").length >= 1);
+});
+
+test("按 Mod 拾取报价走到安全站位，开路后复核并用背包确认", async (t) => {
+  for (const mode of ["walk", "open", "blocked"]) await t.test(mode, async () => {
+    const drop = { entityId: 12, type: "minecraft:item", itemId: "minecraft:raw_iron", x: 1.5, y: 63, z: 0.5 };
+    const stand = { x: 1, y: 63, z: 0 };
+    const calls = [];
+    let opened = false;
+    let pickedUp = false;
+    const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxExplorationSteps: 1 }, { api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x: 0.5, y: 64, z: 0.5 }, nearbyEntities: pickedUp ? [] : [drop] }; },
+      async getInventory() { return { items: pickedUp ? [{ itemId: drop.itemId, count: 1 }] : [] }; },
+      async quoteOreStands(_window, args) {
+        assert.deepEqual(args.pickupItems, [drop.entityId]);
+        if (mode === "blocked") return { dimension };
+        if (mode === "open" && !opened) {
+          return { dimension, pickupOpening: { x: 1, y: 64, z: 0, blockId: "minecraft:stone", entityId: drop.entityId, landing: stand } };
+        }
+        if (opened) assert.deepEqual(args.pickupLanding, stand);
+        return { dimension, pickup: { ...stand, standingY: 63.5, entityId: drop.entityId } };
+      },
+      async moveTo(_window, point, options) {
+        if (mode === "blocked") {
+          assert.equal(options.oreCenter, undefined);
+          return { move: { state: "stuck" } };
+        }
+        calls.push("move");
+        assert.deepEqual(point, { ...stand, dimension, distance: 0.5 });
+        assert.equal(options.oreCenter, true);
+        assert.equal(options.standingY, 63.5);
+        pickedUp = true;
+        return { move: { state: "completed" } };
+      },
+      async breakBlock(_window, block, options) {
+        calls.push("open");
+        assert.equal(block.expectedBlockId, "minecraft:stone");
+        assert.deepEqual(options.pickupOpening, { entityId: drop.entityId, landing: stand });
+        opened = true;
+        return { action: { state: "completed", changed: true } };
+      },
+      async scanBlocks() { return { dimension, blocks: [] }; },
+    } });
+    assert.deepEqual(calls, mode === "blocked" ? [] : mode === "open" ? ["open", "move"] : ["move"]);
+    assert.equal(result.ok, mode !== "blocked");
+    assert.equal(result.progress.collected, mode === "blocked" ? 0 : 1);
+    assert.equal(result.progress.pathBlocksBroken, mode === "open" ? 1 : 0);
+    if (mode === "blocked") assert.equal(result.progress.pendingDrops[0].entityId, drop.entityId);
+  });
+});
+
+test("拾取开路在执行中失效时重扫，其他安全停止仍结束任务", async (t) => {
+  for (const safetyStop of [false, true]) await t.test(safetyStop ? "生命值过低" : "掉落物位置已变", async () => {
+    const drop = { entityId: 984, type: "minecraft:item", itemId: "minecraft:raw_iron", x: 1.5, y: 64.7, z: 0.5 };
+    const stand = { x: 1, y: 64, z: 0 };
+    let quotes = 0;
+    let breaks = 0;
+    let pickedUp = false;
+    const reason = safetyStop ? "玩家生命或饥饿值过低，已拒绝方块操作" : "拾取开路已不符合安全条件";
+    const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1 }, { api: {
+      async getEnvironment() {
+        return { dimension, onGround: true, position: { x: 0.5, y: 64, z: 0.5 },
+          nearbyEntities: pickedUp ? [] : [{ ...drop, y: breaks ? 64 : drop.y }] };
+      },
+      async getInventory() { return { items: pickedUp ? [{ itemId: drop.itemId, count: 1 }] : [] }; },
+      async quoteOreStands(_window, args) {
+        assert.deepEqual(args.pickupItems, [drop.entityId]);
+        assert.equal(args.pickupLanding, undefined);
+        if (++quotes === 1) return { dimension, pickupOpening: { ...stand, entityId: drop.entityId, landing: stand, blockId: "minecraft:stone" } };
+        return { dimension, pickup: { ...stand, entityId: drop.entityId, standingY: 64 } };
+      },
+      async breakBlock() {
+        breaks++;
+        return { ok: false, action: { state: "safety_stop", changed: false, message: reason }, executionError: reason };
+      },
+      async moveTo() {
+        pickedUp = true;
+        return { move: { state: "completed" } };
+      },
+      async scanBlocks() { assert.fail("处理完当前掉落物前不应扫描新矿石"); },
+    } });
+    assert.equal(breaks, 1);
+    assert.equal(quotes, safetyStop ? 1 : 2);
+    assert.equal(result.ok, !safetyStop);
+    assert.equal(result.progress.pathBlocksBroken, 0);
+    assert.equal(result.progress.collected, safetyStop ? 0 : 1);
+    if (safetyStop) assert.equal(result.executionError, reason);
+  });
+});
+
+test("穿墙挖到掉落物却无法回收时暂缓同一矿簇", async () => {
+  const ores = [2, 3].map((x) => ({ x, y: 64, z: 0, blockId: iron, inReach: true, visible: false }));
+  const drop = { entityId: 28, type: "minecraft:item", itemId: "minecraft:raw_iron", x: 2.5, y: 63, z: 0.5 };
+  const broken = [];
+  const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxExplorationSteps: 1 }, {
+    getAllowThroughWallMining: () => true,
+    api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x: 0.5, y: 64, z: 0.5 }, nearbyEntities: broken.length ? [drop] : [] }; },
+      async getInventory() { return { items: [] }; },
+      async scanBlocks() { return { dimension, blocks: ores }; },
+      async quoteOreStands() { return { dimension, quotes: [] }; },
+      async moveTo() { return { move: { state: "stuck" } }; },
+      async breakBlock(_window, block, options) {
+        assert.equal(options.allowThroughWallMining, true);
+        broken.push(block.x);
+        return { action: { state: "completed", changed: true } };
+      },
+    },
+  });
+  assert.deepEqual(broken, [2]);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.progress.deferredVein, { x: 2, y: 64, z: 0 });
+});
+
+test("暴力挖矿执行 Mod 的逐步开路报价并重算路线", async () => {
+  const ore = { x: 2, y: 62, z: 0 };
+  const landing = { x: 0, y: 63, z: 0 };
+  const stand = { x: 1, y: 63, z: 0 };
+  let phase = 0;
+  const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxBlocks: 2 }, {
+    getDirectOreMining: () => true,
+    getAllowThroughWallMining: () => true,
+    api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x: phase < 2 ? 0.5 : 1.5, y: phase ? 63 : 64, z: 0.5 } }; },
+      async getInventory() { return { items: phase === 3 ? [{ itemId: "minecraft:raw_iron", count: 1 }] : [] }; },
+      async scanBlocks() { return { dimension, blocks: [{ ...ore, blockId: iron, visible: phase === 2 }] }; },
+      async quoteOreStands(_window, args) {
+        assert.deepEqual(args.directTargets, [ore]);
+        assert.equal(args.maxCuts, phase ? 0 : 1);
+        const step = [ { landing, obstacle: { ...landing, blockId: "minecraft:stone" } }, { landing: stand }, {} ][phase];
+        return { dimension, directRoute: { ...step, target: ore, distance: 2 - phase } };
+      },
+      async moveTo(_window, point, options) {
+        assert.equal(phase, 1);
+        assert.deepEqual(point, { ...stand, dimension, distance: 0.5 });
+        assert.equal(options.oreCenter, true);
+        phase++;
+        return { move: { state: "completed" } };
+      },
+      async breakBlock(_window, point, options) {
+        if (phase === 0) {
+          assert.equal(point.expectedBlockId, "minecraft:stone");
+          assert.deepEqual(options.directOpening, { target: ore, landing });
+        } else {
+          assert.equal(phase, 2);
+          assert.equal(point.expectedBlockId, iron);
+          assert.equal(options.allowThroughWallMining, false);
+        }
+        phase++;
+        return { action: { state: "completed", changed: true } };
+      },
+    },
+  });
+  assert.equal(result.ok, true, result.executionError);
+  assert.equal(result.pathBlocksBroken, 1);
+  assert.equal(result.collected, 1);
+});
+
+test("普通寻矿在无步行路线时连续开路并推进，余下预算可用于拾取", async () => {
+  const ore = { x: 6, y: 60, z: 0 };
+  const drop = { entityId: 91, type: "minecraft:item", itemId: "minecraft:raw_iron", x: 6.5, y: 60, z: 0.5 };
+  const pickupStand = { x: 5, y: 60, z: 0 };
+  const steps = [
+    { x: 0, y: 63, z: 0 }, { x: 0, y: 62, z: 0 },
+    { x: 1, y: 62, z: 0 }, { x: 1, y: 61, z: 0 }, { x: 1, y: 60, z: 0 },
+    { x: 2, y: 60, z: 0 }, { x: 3, y: 60, z: 0 }, { x: 4, y: 60, z: 0 },
+  ];
+  let feet = { x: 0, y: 64, z: 0 };
+  let cuts = 0;
+  let step = 0;
+  let oreBroken = false;
+  let openingCleared = false;
+  let collected = false;
+  const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxBlocks: 10 }, {
+    getAllowThroughWallMining: () => true,
+    api: {
+      async getEnvironment() {
+        return { dimension, onGround: true, position: { x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 },
+          nearbyEntities: oreBroken && !collected ? [drop] : [] };
+      },
+      async getInventory() { return { items: collected ? [{ itemId: drop.itemId, count: 1 }] : [] }; },
+      async scanBlocks() { return { dimension, blocks: oreBroken ? [] : [{ ...ore, blockId: iron, visible: false, inReach: true }] }; },
+      async quoteOreStands(_window, args) {
+        if (args.pickupItems) {
+          assert.equal(step, steps.length);
+          assert.equal(cuts, 9);
+          if (openingCleared) {
+            assert.deepEqual(args.pickupLanding, pickupStand);
+            assert.equal(args.maxCuts, 0);
+            return { dimension, pickupAdvance: { ...pickupStand, standingY: 60, entityId: drop.entityId } };
+          }
+          assert.equal(args.maxCuts, 1);
+          return { dimension, pickupOpening: { ...pickupStand, blockId: "minecraft:stone", landing: pickupStand, entityId: drop.entityId } };
+        }
+        if (!args.directTargets) {
+          assert.equal(step, 0);
+          assert.equal(args.allowThroughWallMining, undefined);
+          return { dimension, quotes: [] };
+        }
+        assert.deepEqual(args.directTargets, [ore]);
+        assert.equal(args.maxCuts, 9 - cuts);
+        const landing = steps[step];
+        if (!landing) return { dimension, directRoute: { target: ore } };
+        const obstacle = cuts > step ? undefined : { ...landing, blockId: "minecraft:stone" };
+        return { dimension, directRoute: { target: ore, landing, obstacle } };
+      },
+      async breakBlock(_window, block, options) {
+        if (options.pickupOpening) {
+          assert.deepEqual(options.pickupOpening, { entityId: drop.entityId, landing: pickupStand });
+          openingCleared = true;
+        } else if (options.directOpening) {
+          assert.deepEqual(options.directOpening, { target: ore, landing: steps[step] });
+          cuts++;
+          if (steps[step].x === feet.x) feet = steps[step++];
+        } else {
+          assert.equal(step, steps.length);
+          assert.equal(options.allowThroughWallMining, false);
+          assert.equal(block.expectedBlockId, iron);
+          oreBroken = true;
+          cuts++;
+        }
+        return { action: { state: "completed", changed: true } };
+      },
+      async moveTo(_window, point, options) {
+        assert.equal(options.oreCenter, true);
+        const stand = oreBroken ? pickupStand : steps[step++];
+        assert.deepEqual(point, { ...stand, dimension, distance: 0.5 });
+        feet = stand;
+        if (oreBroken) collected = true;
+        return { move: { state: "completed" } };
+      },
+    },
+  });
+  assert.equal(result.ok, true, result.executionError);
+  assert.equal(result.pathBlocksBroken, 9);
+  assert.equal(result.blocksBroken, 1);
+  assert.equal(result.collected, 1);
+});
+
+test("Mod 确认同列逐格下挖后，破除覆盖层并在落地后复扫采矿", async (t) => {
+  for (const { label, maxBlocks, startX } of [
+    { label: "已在矿石上方", maxBlocks: 2, startX: 0.5 },
+    { label: "已经在矿石所在格但偏离中心", maxBlocks: 2, startX: 0.1 },
+    { label: "移动未到站但已走到矿石上方", maxBlocks: 2, startX: -0.5 },
+    { label: "移动未到站且停在矿石所在格边缘", maxBlocks: 2, startX: -0.1 },
+    { label: "破块预算不足", maxBlocks: 1, startX: 0.5 },
+  ]) await t.test(label, async () => {
+    const target = { x: 0, y: 62, z: 0 };
+    const calls = [];
+    let x = startX;
+    let y = 64;
+    const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxBlocks, maxExplorationSteps: 1 }, { api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x, y, z: 0.5 } }; },
+      async getInventory() { return { items: y === 62 ? [{ itemId: "minecraft:raw_iron", count: 1 }] : [] }; },
+      async scanBlocks() { return { dimension, blocks: [{ ...target, blockId: iron, inReach: true, visible: y === 63 }] }; },
+      async quoteOreStands(_window, args) {
+        if (x === 0.1) {
+          const stand = { ...target, y };
+          const step = { ...target, y: y - 1 };
+          const quotes = startX === 0.1 ? [{
+            stand: { x: 1, y: 63, z: 0 }, travelTicks: 20, ores: [{ ...target, blockId: iron, miningTicks: 10, pickupTicks: 5 }],
+          }] : [];
+          return { dimension, quotes, descentApproach: { stand, target }, descentRejected: { ...step, target, reason: "off_center" } };
+        }
+        if (x === 0.5 && calls.includes("center") && y === 64) assert.deepEqual(args.stands, []);
+        const descent = x === 0.5 ? { x: 0, y: y - 1, z: 0, blockId: y === 64 ? "minecraft:stone" : iron, target } : undefined;
+        return { dimension, quotes: [], descent };
+      },
+      async moveTo(_window, point, options) {
+        if (options.oreCenter) {
+          assert.equal(x, 0.1);
+          assert.deepEqual(point, { x: 0, y, z: 0, dimension, distance: 0.5 });
+          calls.push("center");
+          x = 0.5;
+          return { move: { state: "completed" } };
+        }
+        if (startX === 0.1) assert.fail("应先在当前格居中");
+        x = startX === -0.1 ? 0.1 : 0.5;
+        return { move: { state: "stuck" } };
+      },
+      async breakBlock(_window, point, options) {
+        assert.equal(point.y, y - 1);
+        assert.deepEqual(options.oreDescentTarget, target);
+        assert.equal(options.allowThroughWallMining, undefined);
+        calls.push(point.expectedBlockId);
+        y--;
+        return { action: { state: "completed", changed: true } };
+      },
+    } });
+    if (maxBlocks === 1) {
+      assert.equal(result.ok, false);
+      assert.deepEqual(calls, []);
+    } else {
+      assert.equal(result.ok, true, result.executionError);
+      assert.deepEqual(calls, Math.abs(startX) === 0.1 ? ["center", "minecraft:stone", iron] : ["minecraft:stone", iron]);
+      assert.equal(result.pathBlocksBroken, 1);
+      assert.equal(result.blocksBroken, 1);
+      assert.equal(result.progress.moves, Number(startX < 0) + Number(Math.abs(startX) === 0.1));
+    }
+  });
+});
+
+test("提前走到下挖站位，磨正脚位后才按复核结果破块", async (t) => {
+  for (const safe of [true, false]) await t.test(safe ? "草方块下安全落地" : "移动后落点不安全", async () => {
+    const target = { x: 1, y: 62, z: 0 };
+    const stand = { ...target, y: 64 };
+    const calls = [];
+    let x = 0.5;
+    let y = stand.y;
+    const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxExplorationSteps: 1 }, { api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x, y, z: 0.5 } }; },
+      async getInventory() { return { items: y === target.y ? [{ itemId: "minecraft:raw_iron", count: 1 }] : [] }; },
+      async scanBlocks() { return { dimension, blocks: [{ ...target, blockId: iron, inReach: y === 63, visible: y === 63 }] }; },
+      async quoteOreStands(_window, args) {
+        if (x === 0.5) return { dimension, quotes: [], descentApproach: { stand, target } };
+        if (!safe) return { dimension, quotes: [], descentRejected: { ...target, y: 63, target, reason: "unsafe_landing" } };
+        if (y === 64) assert.deepEqual(args.stands, []);
+        return { dimension, quotes: [], descent: { ...target, y: y - 1, target, blockId: y === 64 ? "minecraft:grass_block" : iron } };
+      },
+      async moveTo(_window, point, options) {
+        if (options.oreCenter !== true) return { move: { state: "stuck" } };
+        assert.deepEqual({ x: point.x, y: point.y, z: point.z }, stand);
+        calls.push("center");
+        x = stand.x + 0.5;
+        return { move: { state: "completed" } };
+      },
+      async breakBlock(_window, block, options) {
+        assert.deepEqual(options.oreDescentTarget, target);
+        calls.push(block.expectedBlockId);
+        y--;
+        return { action: { state: "completed", changed: true } };
+      },
+    } });
+    assert.equal(result.ok, safe, result.executionError);
+    assert.deepEqual(calls, safe ? ["center", "minecraft:grass_block", iron] : ["center"]);
+    if (!safe) assert.equal(result.progress.descentRejected.reason, "unsafe_landing");
+  });
+});
+
+test("脚下矿石先侧移，再逐层验证下行台阶并复扫开挖", async () => {
+  const origin = { x: 0, y: 64, z: 0 };
+  const side = { ...origin, x: 1 };
+  const steps = [{ x: 1, y: 63, z: 1 }, { x: 0, y: 62, z: 1 }];
+  const ore = { ...origin, y: 60, blockId: iron, visible: false, inReach: false };
+  const ground = { ...origin };
+  const calls = [];
+  const cleared = new Set();
+  let collected = false;
+  const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1 }, { api: {
+    async getEnvironment() { return { dimension, onGround: true, position: { ...ground, x: ground.x + 0.5, z: ground.z + 0.5 } }; },
+    async getInventory() { return { items: collected ? [{ itemId: "minecraft:raw_iron", count: 1 }] : [] }; },
+    async scanBlocks() { return { dimension, blocks: [{ ...ore, inReach: ground.y === 62, visible: ground.y === 62 }] }; },
+    async quoteOreStands(_window, args) {
+      if (!args.stairTarget) return { dimension, staircaseSupported: true, quotes: [] };
+      assert.deepEqual(args.stairTarget, { x: ore.x, y: ore.y, z: ore.z });
+      if (ground.x === 0 && ground.z === 0) return { dimension, sideStep: side };
+      const landing = steps.find((step) => step.y === ground.y - 1);
+      if (cleared.has(landing.y)) {
+        assert.deepEqual(args.landing, landing);
+        return { dimension, stair: { landing } };
+      }
+      return { dimension, stair: { landing, obstacle: { ...landing, blockId: "minecraft:stone" } } };
+    },
+    async moveTo(_window, { x, y, z }) {
+      calls.push(["move", x, y, z]);
+      Object.assign(ground, { x, y, z });
+      return { move: { state: "completed" } };
+    },
+    async breakBlock(_window, { x, y, z, expectedBlockId }, options) {
+      calls.push(["break", x, y, z]);
+      if (expectedBlockId === iron) {
+        assert.equal(ground.y, 62);
+        collected = true;
+      } else {
+        assert.equal(options.safeOreOpening, true);
+        assert.deepEqual(options.stairLanding, { x, y, z });
+        assert.equal(y, ground.y - 1);
+        assert.equal(Math.abs(x - ground.x) + Math.abs(z - ground.z), 1);
+        cleared.add(y);
+      }
+      return { action: { state: "completed", changed: true } };
+    },
+  } });
+  assert.equal(result.ok, true, result.executionError);
+  assert.deepEqual(calls, [["move", 1, 64, 0], ["break", 1, 63, 1], ["move", 1, 63, 1],
+    ["break", 0, 62, 1], ["move", 0, 62, 1], ["break", 0, 60, 0]]);
+  assert.equal(result.pathBlocksBroken, 2);
+});
+
+test("Mod 未确认下行台阶时保留脚下矿石，继续搜索", async () => {
+  let quotedStairs = false;
+  const result = await exploreForOre({ id: "test" }, { targetBlocks: [iron], quantity: 1, maxExplorationSteps: 1 }, {
+    getAllowThroughWallMining: () => true,
+    api: {
+      async getEnvironment() { return { dimension, onGround: true, position: { x: 0.5, y: 64, z: 0.5 } }; },
+      async getInventory() { return { items: [] }; },
+      async scanBlocks() { return { dimension, blocks: [{ x: 0, y: 62, z: 0, blockId: iron, inReach: true }] }; },
+      async quoteOreStands(_window, args) {
+        quotedStairs ||= !!args.stairTarget;
+        return { dimension, staircaseSupported: true, quotes: [] };
+      },
+      async moveTo() { return { move: { state: "stuck" } }; },
+      async breakBlock() { assert.fail("cannot dig beneath the player"); },
+    },
+  });
+  assert.equal(quotedStairs, true);
+  assert.equal(result.failure.category, "target_not_found");
+  assert.equal(result.progress.blocksBroken, 0);
 });
 
 test("探索航点受阻时只清理确认有安全落脚处的方块", async (t) => {

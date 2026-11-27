@@ -3,6 +3,8 @@
 // Server chat contains player-head components and nested private-message brackets.
 export function parseMinecraftChat(chatText) {
   const chat = String(chatText ?? "").trim();
+  const playerHead = chat.match(/^<\[([\p{L}\p{N}_.-]{1,64}) head\] *\1>\s*(.*)$/u);
+  if (playerHead) return { speaker: playerHead[1], text: playerHead[2], outgoing: false };
   const standard = chat.match(/^<([^<>\r\n]{1,64})>\s*(.*)$/u);
   if (standard) return { speaker: standard[1], text: standard[2], outgoing: false };
   if (chat.startsWith("[")) {

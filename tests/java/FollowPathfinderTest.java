@@ -1,4 +1,4 @@
-package com.minecraffai.mod;
+package com.controlme.mod;
 
 import java.util.HashSet;
 import java.util.List;
@@ -80,6 +80,24 @@ public final class FollowPathfinderTest {
             check(path.reachesTarget(), "wall detour missing");
             check(path.steps().stream().anyMatch(point -> Math.abs(point.z()) >= 2), "route did not go around wall");
             check(path.steps().stream().allMatch(point -> point.y() == 0), "route tried to jump two blocks");
+        });
+        scenario("high placement can use a reachable scaffold base below the target", () -> {
+            var grid = new Grid((x, z) -> 93);
+            grid.dangerous.add("2:0");
+            var start = new FollowPathfinder.Point(0, 93, 0);
+            var direct = FollowPathfinder.find(grid, start, 3.5, 95, 0.5, 2.5);
+            check(!direct.reachesTarget(), "ordinary walking should not reach the high block");
+            var scaffoldBase = new FollowPathfinder.Point(3, 93, 0);
+            var route = FollowPathfinder.find(grid, start, 3.5, 95, 0.5, 4.5, scaffoldBase::equals);
+            check(route.reachesTarget() && route.steps().getLast().equals(scaffoldBase), "reachable scaffold base was missed");
+            check(route.steps().stream().allMatch(point -> point.y() == 93), "route tried to jump to the work height");
+        });
+        scenario("a finished platform can be selected as an elevated work stand", () -> {
+            var grid = new Grid((x, z) -> x >= 2 && z == 0 ? 1 : 0);
+            var start = new FollowPathfinder.Point(0, 0, 0);
+            var route = FollowPathfinder.find(grid, start, 4.5, 3, 0.5, 5,
+                point -> point.y() == 1 && point.z() == 0 && point.x() <= 4);
+            check(route.reachesTarget() && route.steps().getLast().y() == 1, "raised platform was not reached");
         });
         scenario("successive steps can climb more than three blocks", () -> {
             var path = route(new Grid((x, z) -> Math.max(0, Math.min(x, 5))), 6.5, 5, 0.5);

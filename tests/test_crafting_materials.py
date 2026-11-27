@@ -23,7 +23,7 @@ def quote(value):
 
 with tempfile.TemporaryDirectory(prefix="minecraft-craft-native-") as directory:
     output = Path(directory)
-    sources = [ROOT / "minecraft-ai-mod/src/main/java/com/minecraffai/mod/CraftingMaterials.java", ROOT / "tests/java/CraftingMaterialsTest.java"]
+    sources = [ROOT / "ControlMe-Mod/src/main/java/com/controlme/mod/CraftingMaterials.java", ROOT / "tests/java/CraftingMaterialsTest.java"]
     compile_args = output / "compile.args"
     compile_args.write_text("-encoding\nUTF-8\n-cp\n" + quote(classpath) + "\n-d\n" + quote(output) + "\n" + "\n".join(map(quote, sources)), encoding="utf-8")
     subprocess.run([str(JAVA_BIN / "javac.exe"), f"@{compile_args}"], check=True)
@@ -34,4 +34,4 @@ with tempfile.TemporaryDirectory(prefix="minecraft-craft-native-") as directory:
     runtime_jar = output / "classpath.jar"
     with zipfile.ZipFile(runtime_jar, "w") as archive:
         archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n" + wrapped + "\r\n\r\n")
-    subprocess.run([str(JAVA_BIN / "java.exe"), "-cp", str(output) + ";" + str(runtime_jar), "com.minecraffai.mod.CraftingMaterialsTest"], check=True, cwd=output)
+    subprocess.run([str(JAVA_BIN / "java.exe"), "-cp", str(output) + ";" + str(runtime_jar), "com.controlme.mod.CraftingMaterialsTest"], check=True, cwd=output)

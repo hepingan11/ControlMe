@@ -31,13 +31,30 @@
             <label class="switch-row"><span><b>记录经验学习</b><small>关闭后不再保存新的对话经验，已有经验仍可继续参考</small></span><input id="experienceLearningEnabled" type="checkbox" /></label>
             <label class="switch-row"><span><b>同步语音回答</b><small>文字发送后，通过 Plasmo Voice 在游戏内播放 AI 语音</small></span><input id="voiceReplyEnabled" type="checkbox" /></label>
             <div class="form-grid">
-              <label><span>触发名称（不含 @）</span><input id="triggerName" maxlength="80" placeholder="MinecraftAI" required /></label>
+              <label><span>触发名称（不含 @）</span><input id="triggerName" maxlength="80" placeholder="ControlMe" required /></label>
               <label><span>目标 Minecraft 窗口</span><input id="automationWindowId" type="text" readonly aria-describedby="automationWindowHint" /><small id="automationWindowHint">跟随顶部操作窗口</small></label>
               <label><span>Base URL</span><input id="aiBaseUrl" maxlength="500" placeholder="https://api.openai.com/v1" required /></label>
               <label><span>LLM 接口格式</span><select id="aiApiFormat"><option value="chat_completions">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
               <label><span>Agent 执行模式</span><select id="executionMode"><option value="tools">工具调用（兼容模式）</option><option value="commands">命令流（推荐试用）</option></select></label>
               <label><span>模型</span><input id="aiModel" maxlength="200" placeholder="gpt-4o-mini" required /></label>
-              <label class="wide"><span>AI 指令白名单 <small>每行一个 /指令名，清空表示禁用 AI 指令</small></span><textarea id="commandWhitelist" maxlength="4224" rows="4" spellcheck="false" placeholder="/tpa&#10;/home&#10;/warp"></textarea><small>后端只匹配第一个完整指令名。例如 /tpa 允许 /tpa 任意玩家，但不允许 /tpall 或 /minecraft:tpa；参数可自由填写，整条指令限单行 256 字符。保存后立即生效，已有传送工具也受此白名单限制。需要支持 /command 接口的新版 Mod。</small></label>
+              <label class="wide">
+                <span>AI 指令限制模式</span>
+                <select id="commandPolicyMode" aria-describedby="commandPolicyHelp">
+                  <option value="whitelist">白名单</option>
+                  <option value="blacklist">黑名单</option>
+                </select>
+                <small id="commandPolicyHelp">后端按首个指令名匹配名单，指令限单行 256 字符。保存后立即生效，传送工具也受此模式限制。</small>
+              </label>
+              <label class="wide" id="commandWhitelistField">
+                <span>AI 指令白名单</span>
+                <textarea id="commandWhitelist" maxlength="4224" rows="4" spellcheck="false" placeholder="/tpa&#10;/home&#10;/warp" aria-describedby="commandWhitelistHelp"></textarea>
+                <small id="commandWhitelistHelp">每行一个完整指令名。仅允许名单中的指令，带命名空间的名称需单独填写。留空会禁用全部 AI 指令。</small>
+              </label>
+              <label class="wide" id="commandBlacklistField" hidden>
+                <span>AI 指令黑名单</span>
+                <textarea id="commandBlacklist" maxlength="4224" rows="4" spellcheck="false" placeholder="/op&#10;/stop" aria-describedby="commandBlacklistHelp"></textarea>
+                <small id="commandBlacklistHelp">每行一个完整指令名。名单中的指令会被拦截，填写 /op 也会拦截 /minecraft:op。留空会放行所有格式有效的 AI 指令。</small>
+              </label>
               <label><span>语音 Base URL <small id="voiceBaseUrlHint">留空使用 AI Base URL</small></span><input id="voiceBaseUrl" maxlength="500" placeholder="留空则使用上面的 Base URL" /></label>
               <label><span>语音模型</span><input id="voiceModel" maxlength="200" placeholder="gpt-4o-mini-tts" required /></label>
               <label><span>语音音色</span><input id="voiceName" maxlength="80" placeholder="alloy" required /></label>

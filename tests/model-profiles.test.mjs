@@ -139,11 +139,11 @@ test("游戏里直接询问模型由后端回答，切换后识别新模型且�
   service.selectTargetWindow = async () => ({ id: "window" });
   await service.saveModelProfile(profile("First", "model-a", "key-a"));
   await service.activateModelProfile(service.config.modelProfiles[0].id);
-  await service.processChatEvent({ time: "one", text: "<Player> @MinecraftAI 你是什么模型？" });
+  await service.processChatEvent({ time: "one", text: "<Player> @ControlMe 你是什么模型？" });
   assert.ok(replies[0].includes("model-a"));
   await service.update({ model: "new-routing-alias" });
   service.lastReplyAt = 0;
-  await service.processChatEvent({ time: "two", text: "<Player> @MinecraftAI 你现在是什么模型" });
+  await service.processChatEvent({ time: "two", text: "<Player> @ControlMe 你现在是什么模型" });
   assert.ok(replies[1].includes("new-routing-alias"));
   const latest = service.traces.get(service.traces.list()[0].id);
   assert.ok(latest.events.some((event) => event.type === "model.identity" && event.data.model === "new-routing-alias"));

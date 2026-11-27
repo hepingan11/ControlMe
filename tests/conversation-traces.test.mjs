@@ -199,7 +199,7 @@ test("真实对话串联上下文、每轮模型调用、后端参数失败、�
     const round = requests.length;
     return Response.json({ id: `model-${round}`, usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, choices: [{ finish_reason: round < 3 ? "tool_calls" : "stop", message: { role: "assistant", reasoning_content: "unexposed internal trace", content: round < 3 ? null : "背包里有石头。", ...(round < 3 ? { tool_calls: [{ id: `call-${round}`, type: "function", function: { name: "minecraft_inventory", arguments: round === 1 ? '{"invalid":true}' : "{}" } }] } : {}) } }] });
   };
-  await service.processChatEvent({ time: "12:00:00", text: "<PlayerOne> @MinecraftAI 看看背包" });
+  await service.processChatEvent({ time: "12:00:00", text: "<PlayerOne> @ControlMe 看看背包" });
   const [summary] = traces.list();
   const trace = traces.get(summary.id);
   assert.equal(trace.status, "success");
@@ -222,24 +222,24 @@ test("真实对话串联上下文、每轮模型调用、后端参数失败、�
 test("鉴权失败、窗口选择失败、冷却跳过、重复消息和语音警告分别收尾", async (t) => {
   const { service, traces, sent } = serviceFor(t);
   globalThis.fetch = async () => new Response("unauthorized", { status: 401 });
-  await service.processChatEvent({ time: "1", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "1", text: "<Player> @ControlMe hello" });
   assert.equal(traces.list()[0].status, "error");
   assert.ok(traces.get(traces.list()[0].id).events.some((event) => event.type === "model.failed" && event.data.httpStatus === 401));
   assert.deepEqual(sent, []);
   service.selectTargetWindow = async () => { throw new Error("窗口已离线"); };
-  await service.processChatEvent({ time: "2", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "2", text: "<Player> @ControlMe hello" });
   assert.equal(traces.list()[0].error, "窗口已离线");
   service.selectTargetWindow = async () => ({ id: "test-window" });
   service.config.voiceReplyEnabled = true;
   service.generateAndSendVoice = async () => { throw new Error("private-voice-key 语音不可用"); };
   globalThis.fetch = async () => Response.json({ choices: [{ message: { content: "你好" } }] });
-  await service.processChatEvent({ time: "3", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "3", text: "<Player> @ControlMe hello" });
   assert.equal(traces.list()[0].status, "warning");
   assert.deepEqual(sent, ["你好"]);
   assert.equal(JSON.stringify(traces.list()).includes("private-voice-key"), false);
-  await service.processChatEvent({ time: "4", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "4", text: "<Player> @ControlMe hello" });
   assert.match(traces.list()[0].reason, /冷却/u);
-  await service.processChatEvent({ time: "3", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "3", text: "<Player> @ControlMe hello" });
   assert.match(traces.list()[0].reason, /重复/u);
   assert.equal(service.processing, false);
 });
@@ -252,7 +252,7 @@ test("命令流记录变量、分支、逐次循环判断和解析后的参数",
   service.config.executionMode = "commands";
   let round = 0;
   globalThis.fetch = async () => Response.json({ choices: [{ message: { content: JSON.stringify(++round === 1 ? { commands: [{ op: "set", name: "target", value: 2 }, { op: "observe" }, { op: "repeat_until", condition: { path: "last.result.count", gte: 2 }, maxIterations: 3, steps: [{ op: "observe" }] }, { op: "if", condition: { path: "last.result.ok", equals: true }, then: [{ op: "set", name: "finished", value: true }] }], reply: "" } : { commands: [], reply: "观察完成" }) } }] });
-  await service.processChatEvent({ time: "1", text: "<Player> @MinecraftAI 观察一下" });
+  await service.processChatEvent({ time: "1", text: "<Player> @ControlMe 观察一下" });
   const trace = traces.get(traces.list()[0].id);
   assert.equal(trace.status, "success");
   assert.equal(count, 2);
@@ -268,7 +268,7 @@ test("Anthropic 兼容重试单独记录，内部 thinking 不进入追踪", asy
   globalThis.fetch = async () => ++attempts === 1
     ? Response.json({ error: { message: "temperature is not supported" } }, { status: 400 })
     : Response.json({ id: "anthropic-public", content: [{ type: "thinking", thinking: "hidden-anthropic-thought", signature: "private-signature" }, { type: "text", text: "公开回答" }], usage: { input_tokens: 20, output_tokens: 5 }, stop_reason: "end_turn" });
-  await service.processChatEvent({ time: "anthropic", text: "<Player> @MinecraftAI hello" });
+  await service.processChatEvent({ time: "anthropic", text: "<Player> @ControlMe hello" });
   const trace = traces.get(traces.list()[0].id);
   assert.equal(trace.status, "success");
   assert.equal(trace.rounds, 1);
@@ -311,11 +311,11 @@ test("端到端：游戏日志触发 → 运行中的追踪与 SSE → 模型响
   await writeFile(path.join(directory, "window.json"), JSON.stringify({ id: "e2e-window", host: "127.0.0.1", port: mockPort, token: "e2e-mod-secret" }), "utf8");
   const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
   const port = probe.address().port; await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  const child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_DASHBOARD_HOST: "127.0.0.1", MC_AI_CONFIG_PATH: config, MC_AI_REGISTRY_DIR: directory,
-      MC_AI_TASKS_PATH: path.join(directory, "tasks.json"), MC_AI_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(directory, "experiences.json"),
-      MC_AI_TRACES_DIR: path.join(directory, "traces"), MC_LOG_PATH: log },
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_DASHBOARD_HOST: "127.0.0.1", CONTROLME_CONFIG_PATH: config, CONTROLME_REGISTRY_DIR: directory,
+      CONTROLME_TASKS_PATH: path.join(directory, "tasks.json"), CONTROLME_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(directory, "experiences.json"),
+      CONTROLME_TRACES_DIR: path.join(directory, "traces"), CONTROLME_LOG_PATH: log },
   });
   t.after(async () => { if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; } });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
@@ -329,7 +329,7 @@ test("端到端：游戏日志触发 → 运行中的追踪与 SSE → 模型响
   const stream = await fetch(`http://127.0.0.1:${port}/api/conversations/stream`, { signal: AbortSignal.timeout(10000) });
   const reader = stream.body.getReader();
   await reader.read(); // initial snapshot, before any trigger
-  await appendFile(log, "[12:00:00] [Render thread/INFO]: [CHAT] <TracePlayer> @MinecraftAI hello\n", "utf8");
+  await appendFile(log, "[12:00:00] [Render thread/INFO]: [CHAT] <TracePlayer> @ControlMe hello\n", "utf8");
   const live = await waitFor(() => api("/api/conversations"), (data) => data.traces?.[0]?.rounds === 1);
   assert.equal(live.traces[0].status, "running");
   const id = live.traces[0].id;

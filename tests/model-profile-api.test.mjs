@@ -31,10 +31,10 @@ test("生产接口创建与切换模型预设，游戏提问返回当前模型�
   await writeFile(path.join(directory, "window.json"), JSON.stringify({ id: "profile-window", host: "127.0.0.1", port: modPort, token: "profile-api-mod-token" }), "utf8");
   const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
   const port = probe.address().port; await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(process.execPath, ["minecraft-dashboard.mjs"], {
+  const child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], {
     cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_DASHBOARD_HOST: "127.0.0.1", MC_AI_CONFIG_PATH: config, MC_AI_REGISTRY_DIR: directory, MC_LOG_PATH: log,
-      MC_AI_TASKS_PATH: path.join(directory, "tasks.json"), MC_AI_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(directory, "experiences.json"), MC_AI_TRACES_DIR: path.join(directory, "traces") },
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_DASHBOARD_HOST: "127.0.0.1", CONTROLME_CONFIG_PATH: config, CONTROLME_REGISTRY_DIR: directory, CONTROLME_LOG_PATH: log,
+      CONTROLME_TASKS_PATH: path.join(directory, "tasks.json"), CONTROLME_KNOWLEDGE_PATH: path.join(directory, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(directory, "experiences.json"), CONTROLME_TRACES_DIR: path.join(directory, "traces") },
   });
   t.after(async () => { if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; } });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
@@ -65,7 +65,7 @@ test("生产接口创建与切换模型预设，游戏提问返回当前模型�
     assert.equal(JSON.stringify(raw).includes("preset-private-api-key"), false);
     assert.equal(JSON.stringify(raw).includes("initial-private-key"), false);
   }
-  await appendFile(log, "[12:00:00] [Render thread/INFO]: [CHAT] <Player> @MinecraftAI what model are you using?\n", "utf8");
+  await appendFile(log, "[12:00:00] [Render thread/INFO]: [CHAT] <Player> @ControlMe what model are you using?\n", "utf8");
   await waitFor(async () => replies, (value) => value.length > 0);
   assert.ok(replies[0].includes("active-route-model"));
   assert.equal(modelRequests, 0, "the backend must identify its active configuration without asking the provider to guess");

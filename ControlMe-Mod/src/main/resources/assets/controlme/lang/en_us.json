@@ -1,0 +1,20 @@
+{
+  "hud.controlme.controlling": "AI controlling this window",
+  "hud.controlme.waiting": "AI task waiting",
+  "hud.controlme.mining": "Mining",
+  "hud.controlme.waiting_for_ore": "Waiting for nearby ore",
+  "hud.controlme.equipping": "Equipping a tool",
+  "hud.controlme.building": "Building",
+  "hud.controlme.following": "Following",
+  "hud.controlme.holding": "Waiting for the target to move",
+  "hud.controlme.paused": "Task paused",
+  "hud.controlme.crafting": "Crafting",
+  "hud.controlme.combat": "Fighting",
+  "hud.controlme.eating": "Eating",
+  "hud.controlme.recovering_health": "Recovering health",
+  "hud.controlme.moving": "Moving",
+  "hud.controlme.pathfinding": "Finding a route",
+  "hud.controlme.destination": "Target  X %s  Y %s  Z %s",
+  "hud.controlme.breaking": "Breaking a block",
+  "hud.controlme.placing": "Placing a block"
+}

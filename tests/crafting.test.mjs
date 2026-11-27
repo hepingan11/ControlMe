@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
@@ -207,9 +207,9 @@ test("production dashboard exposes crafting HTTP endpoints and requires an expli
   await writeFile(path.join(dir, "two.json"), JSON.stringify({ ...window, id: "second-window" }), "utf8");
   const probe = http.createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
   const port = probe.address().port; await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(process.execPath, ["minecraft-dashboard.mjs"], { cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MC_DASHBOARD_PORT: String(port), MC_AI_REGISTRY_DIR: dir, MC_AI_CONFIG_PATH: path.join(dir, "config.json"),
-      MC_AI_TASKS_PATH: store.filePath, MC_AI_KNOWLEDGE_PATH: path.join(dir, "knowledge.json"), MC_AI_EXPERIENCE_PATH: path.join(dir, "experience.json") } });
+  const child = spawn(process.execPath, ["ControlMe-dashboard.mjs"], { cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, CONTROLME_DASHBOARD_PORT: String(port), CONTROLME_REGISTRY_DIR: dir, CONTROLME_CONFIG_PATH: path.join(dir, "config.json"),
+      CONTROLME_TASKS_PATH: store.filePath, CONTROLME_KNOWLEDGE_PATH: path.join(dir, "knowledge.json"), CONTROLME_EXPERIENCE_PATH: path.join(dir, "experience.json") } });
   t.after(async () => { if (child.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; } });
   await once(child.stdout, "data", { signal: AbortSignal.timeout(5000) });
   const api = async (route, body) => {

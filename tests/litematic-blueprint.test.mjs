@@ -1,6 +1,6 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import nbt from "prismarine-nbt";
@@ -13,7 +13,7 @@ function paletteEntry(name, properties = {}) {
 }
 
 test("reads compressed Litematica regions, palette indices, materials and rotation", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "minecraffai-blueprint-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "controlme-blueprint-"));
   try {
     // 2 x 1 x 2, indices in x + z * width order: stone, air, oak, stone.
     // bitsPerBlock=2, packed low bits are 1, 0, 2, 1.
@@ -42,15 +42,25 @@ test("reads compressed Litematica regions, palette indices, materials and rotati
     const chinese = await readLitematic("甜品摊", { directory });
     assert.equal(chinese.name, "甜品摊.litematic");
     assert.equal(chinese.blockCount, 3);
+    root.value.Regions.value.house.value.Position.value.z = nbt.int(1);
+    root.value.Regions.value.house.value.Size.value.z = nbt.int(-2);
+    await mkdir(path.join(directory, "子目录"));
+    await writeFile(path.join(directory, "子目录", "甜品摊.litematic"), nbt.writeUncompressed(root));
+    const nested = await readLitematic("子目录/甜品摊.litematic", { directory });
+    assert.deepEqual(nested.targets.map(({ x, z }) => [x, z]), [[0, 0], [0, 1], [1, 1]]);
+    assert.deepEqual((await listLitematicNames({ directory, fileName: "甜品摊.litematic" })).files,
+      ["甜品摊.litematic", "子目录/甜品摊.litematic"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
 test("rejects blueprint path traversal and oversized target plans", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "minecraffai-blueprint-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "controlme-blueprint-"));
   try {
-    await assert.rejects(() => readLitematic("../secret", { directory }), /蓝图名称只能包含/);
+    await assert.rejects(() => readLitematic("../secret", { directory }), /相对路径/u);
+    await assert.rejects(() => readLitematic("sub\\..\\secret", { directory }), /相对路径/u);
+    await assert.rejects(() => readLitematic("C:\\secret.litematic", { directory }), /相对路径/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -65,18 +75,20 @@ test("accepts Chinese blueprint names in the backend tool schema", () => {
 });
 
 test("searches configured blueprint directories and lists actual files", async () => {
-  const first = await mkdtemp(path.join(os.tmpdir(), "minecraffai-blueprint-a-"));
-  const second = await mkdtemp(path.join(os.tmpdir(), "minecraffai-blueprint-b-"));
-  const previous = process.env.MC_AI_BLUEPRINT_DIRS;
+  const first = await mkdtemp(path.join(os.tmpdir(), "controlme-blueprint-a-"));
+  const second = await mkdtemp(path.join(os.tmpdir(), "controlme-blueprint-b-"));
+  const previous = process.env.CONTROLME_BLUEPRINT_DIRS;
   try {
     await writeFile(path.join(second, "甜品摊.litematic"), "placeholder");
-    process.env.MC_AI_BLUEPRINT_DIRS = [first, second].join(path.delimiter);
+    await symlink(second, path.join(first, "escape"), "junction");
+    await assert.rejects(() => readLitematic("escape/甜品摊.litematic", { directory: first }), /路径越界/u);
+    process.env.CONTROLME_BLUEPRINT_DIRS = [first, second].join(path.delimiter);
     const result = await listLitematicNames();
     assert.deepEqual(result.directories, [first, second].map((item) => path.resolve(item)));
     assert.deepEqual(result.files, ["甜品摊.litematic"]);
   } finally {
-    if (previous === undefined) delete process.env.MC_AI_BLUEPRINT_DIRS;
-    else process.env.MC_AI_BLUEPRINT_DIRS = previous;
+    if (previous === undefined) delete process.env.CONTROLME_BLUEPRINT_DIRS;
+    else process.env.CONTROLME_BLUEPRINT_DIRS = previous;
     await rm(first, { recursive: true, force: true });
     await rm(second, { recursive: true, force: true });
   }

@@ -25,18 +25,36 @@ export function createPage(root, context) {
     $("#aiTemperature").value = config.temperature ?? 0.7;
     $("#aiMaxTokens").value = config.maxTokens ?? 256;
   }
-  function renderAutomationWindow(configured) {
+  function renderAutomationWindow(config, status) {
     const windowId = state.selectedWindowId;
     const window = state.windows.find((entry) => String(entry.id) === windowId);
     $("#automationWindowId").value = window ? `${window.title || "Minecraft"} #${windowId}` : "";
     const hint = $("#automationWindowHint");
     if (!window) hint.textContent = state.windows.length ? "请在顶部选择操作窗口" : "等待 Minecraft 窗口连接";
+    else if (config?.enabled && status?.chatError) hint.textContent = status.chatError;
     else if (state.windows.length === 1) hint.textContent = "自动回复使用当前唯一在线窗口";
-    else hint.textContent = windowId === configured ? "已同步到自动回复" : "尚未同步到自动回复，可在顶部应用当前窗口或保存本页设置";
+    else hint.textContent = windowId === (status?.chatWindowId ?? config?.windowId) ? "已同步到自动回复" : "尚未同步到自动回复，可在顶部应用当前窗口或保存本页设置";
+  }
+
+  function updateCommandPolicyFields() {
+    const blacklistMode = $("#commandPolicyMode").value === "blacklist";
+    $("#commandWhitelistField").hidden = blacklistMode;
+    $("#commandBlacklistField").hidden = !blacklistMode;
+  }
+
+  function renderCommandPolicy(config) {
+    $("#commandPolicyMode").value = config.commandPolicyMode ?? "whitelist";
+    $("#commandWhitelist").value = (config.commandWhitelist ?? ["/tpa"]).join("\n");
+    $("#commandBlacklist").value = (config.commandBlacklist ?? []).join("\n");
+    updateCommandPolicyFields();
+  }
+
+  function readCommandList(selector) {
+    return $(selector).value.split(/[\r\n,，]+/u).map((entry) => entry.trim()).filter(Boolean);
   }
 
   function renderAutomation(value) {
-    renderAutomationWindow(value?.config?.windowId);
+    renderAutomationWindow(value?.config, value?.status);
     if (!value || !value.config) return;
     state.automation = value;
     const config = value.config;
@@ -48,7 +66,7 @@ export function createPage(root, context) {
       $("#triggerName").value = config.triggerName ?? "";
       renderModelFields(config);
       $("#executionMode").value = config.executionMode ?? "tools";
-      $("#commandWhitelist").value = (config.commandWhitelist ?? ["/tpa"]).join("\n");
+      renderCommandPolicy(config);
       $("#voiceProvider").value = config.voiceProvider ?? "openai";
       $("#voiceOutput").value = config.voiceOutput ?? "local";
       $("#voiceBaseUrl").value = config.voiceBaseUrl ?? "";
@@ -194,13 +212,17 @@ export function createPage(root, context) {
       contextMessages: Number($("#contextMessages").value),
       contextChars: Number($("#contextChars").value),
       systemPrompt: $("#aiSystemPrompt").value,
-      commandWhitelist: $("#commandWhitelist").value.split(/[\r\n,，]+/u).map((entry) => entry.trim()).filter(Boolean),
+      commandPolicyMode: $("#commandPolicyMode").value,
+      commandWhitelist: readCommandList("#commandWhitelist"),
+      commandBlacklist: readCommandList("#commandBlacklist"),
     };
     const apiKey = $("#aiApiKey").value;
     if (apiKey) payload.apiKey = apiKey;
     const voiceApiKey = $("#voiceApiKey").value;
     if (voiceApiKey) payload.voiceApiKey = voiceApiKey;
     const status = $("#automationSaveStatus");
+    const commandFields = root.querySelectorAll("#commandPolicyMode, #commandWhitelist, #commandBlacklist");
+    commandFields.forEach((field) => { field.disabled = true; });
     status.textContent = "保存中...";
     try {
       const response = await fetch("/api/automation/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -208,17 +230,22 @@ export function createPage(root, context) {
       if (!response.ok || !result.ok) throw new Error(result.error || "保存失败");
       $("#aiApiKey").value = "";
       $("#voiceApiKey").value = "";
-      $("#commandWhitelist").value = result.config.commandWhitelist.join("\n");
+      renderCommandPolicy(result.config);
       renderAutomation(result);
       status.textContent = "已保存";
       showToast("自动回复设置已保存");
     } catch (error) {
       status.textContent = error.message || "保存失败";
       showToast(status.textContent);
-    } finally { automationSaving = false; profiles.updateButtons(); }
+    } finally {
+      commandFields.forEach((field) => { field.disabled = false; });
+      automationSaving = false;
+      profiles.updateButtons();
+    }
   }
 
   $("#automationForm").addEventListener("submit", saveAutomation);
+  $("#commandPolicyMode").addEventListener("change", updateCommandPolicyFields);
   $("#aiCheckButton").addEventListener("click", checkAiConnection);
   $("#voiceProvider").addEventListener("change", updateVoiceProviderFields);
   $("#voiceCheckButton").addEventListener("click", checkVoiceConnection);

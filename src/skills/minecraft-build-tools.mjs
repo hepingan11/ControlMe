@@ -1,6 +1,6 @@
 ﻿import { getInventory, startBlueprintBuild } from "../minecraft/minecraft-mod-api.mjs";
-import { listLitematicNames, readLitematic } from "./litematic-blueprint.mjs";
-import { getState, inspectBlocks } from "../minecraft/minecraft-mod-api.mjs";
+import { listLitematicNames, readLitematic, safeBlueprintName } from "./litematic-blueprint.mjs";
+import { getLitematicaPlacements, getState, inspectBlocks } from "../minecraft/minecraft-mod-api.mjs";
 import { scopedWorld } from "../core/collection-goals.mjs";
 import { canSupplyWood, supplyBlueprintWood } from "./minecraft-build-wood.mjs";
 
@@ -17,14 +17,14 @@ const POSITION_SCHEMA = {
 const BUILD_SCHEMA = {
   type: "object",
   properties: {
-    // 文件名允许中文等 Unicode 字母/数字，路径分隔符仍然不在允许字符内。
-    name: { type: "string", minLength: 1, maxLength: 128, pattern: "^[\\p{L}\\p{N}][\\p{L}\\p{N}_.-]*(?:\\.litematic)?$" },
+    name: { type: "string", minLength: 1, maxLength: 512 },
+    placementId: { type: "string", minLength: 1, maxLength: 64, description: "投影查询返回的 id。用于验证文件路径和放置参数。" },
     origin: POSITION_SCHEMA,
     rotation: { type: "integer", enum: [0, 90, 180, 270] },
     dimension: { type: "string", pattern: "^[a-z0-9_.-]+:[a-z0-9_./-]+$", maxLength: 128 },
     maxBlocks: { type: "integer", minimum: 1, maximum: 100_000 },
     maxMinutes: { type: "number", exclusiveMinimum: 0, maximum: 15 },
-    allowPartial: { type: "boolean" },
+    allowPartial: { type: "boolean", description: "默认开启。直接用背包中的材料施工，跳过缺料目标，暂停后可续跑。仅在用户要求先备齐材料时设为 false。" },
     allowBreaking: { type: "boolean" },
   },
   required: ["name", "origin", "dimension"],
@@ -53,6 +53,11 @@ const AIR = new Set(["minecraft:air", "minecraft:cave_air", "minecraft:void_air"
 
 function key(pos) { return `${pos.x},${pos.y},${pos.z}`; }
 function itemId(blockId) { return String(blockId).split("[", 1)[0]; }
+const WALL_TORCH_ITEMS = {
+  "minecraft:wall_torch": "minecraft:torch",
+  "minecraft:redstone_wall_torch": "minecraft:redstone_torch",
+  "minecraft:soul_wall_torch": "minecraft:soul_torch",
+};
 function isAir(blockId) { return AIR.has(String(blockId)); }
 function isAttached(blockId) {
   const id = itemId(blockId);
@@ -74,7 +79,12 @@ function inventoryMaterials(inventory) {
 
 function missingMaterials(needed, inventory) {
   const have = inventoryMaterials(inventory);
-  return Object.fromEntries(Object.entries(needed)
+  const requiredItems = new Map();
+  for (const [block, count] of Object.entries(needed)) {
+    const item = WALL_TORCH_ITEMS[block] ?? block;
+    requiredItems.set(item, (requiredItems.get(item) ?? 0) + count);
+  }
+  return Object.fromEntries([...requiredItems]
     .map(([id, count]) => [id, Math.max(0, count - (have.get(id) || 0))])
     .filter(([, count]) => count > 0));
 }
@@ -156,8 +166,33 @@ export async function runBlueprintBuild(window, args, {
   taskState = null, eventQueue = null, signal, existingTask = null, activeTasks = new Map(), woodApi, report,
 } = {}) {
   if (!window?.id) throw new Error("未选择 Minecraft 窗口");
-  const blueprint = await readLitematic(args.name, { origin: args.origin, rotation: args.rotation ?? 0, maxBlocks: args.maxBlocks ?? 32_768 });
+  const allowPartial = args.allowPartial !== false;
+  if (allowPartial && window.blueprintVersion !== undefined && window.blueprintVersion < 2) {
+    throw new Error("当前窗口的 ControlMe Mod 版本过旧，更新并完全重启 Minecraft 后才能按现有材料打印");
+  }
   const dimension = String(args.dimension).trim();
+  const rotation = args.rotation ?? 0;
+  let subRegions;
+  if (args.placementId) {
+    const live = await getLitematicaPlacements(window);
+    const placement = live.placements?.find(({ id }) => id === args.placementId);
+    if (!placement?.enabled) throw new Error("当前世界中找不到已启用的目标投影");
+    if (!placement.schematicPath || !Array.isArray(placement.subRegions)) {
+      throw new Error("投影未提供 schematics 内的文件路径或子区域，请更新 Mod 或检查投影来源");
+    }
+    if (safeBlueprintName(args.name) !== placement.schematicPath || live.dimension !== dimension
+      || ["x", "y", "z"].some((axis) => args.origin[axis] !== placement.origin[axis])) {
+      throw new Error("文件路径、坐标或维度与当前投影不一致，请重新读取投影");
+    }
+    if (placement.rotation !== "NONE" || placement.mirror !== "NONE" || rotation !== 0) {
+      throw new Error("当前施工工具仅支持未旋转、未镜像的游戏内投影");
+    }
+    subRegions = placement.subRegions;
+  }
+  const blueprint = await readLitematic(args.name, {
+    window, source: args.placementId ? "schematics" : undefined, subRegions,
+    origin: args.origin, rotation, maxBlocks: args.maxBlocks ?? 32_768,
+  });
   const task = existingTask || (taskState ? await taskState.create({
     kind: "blueprint_build",
     windowId: window.id,
@@ -234,7 +269,7 @@ export async function runBlueprintBuild(window, args, {
       missing = missingMaterials(needed, inventory);
       await supplyProgress("wood_ready", { supply, missing });
     }
-    if (Object.keys(missing).length && !args.allowPartial) throw new Error(`蓝图材料不足：${JSON.stringify(missing)}`);
+    if (Object.keys(missing).length) throw new Error(`蓝图材料不足：${JSON.stringify(missing)}`);
     return missing;
   };
   try {
@@ -243,7 +278,7 @@ export async function runBlueprintBuild(window, args, {
       check();
       await updateProgress({ phase: "dispatching", materials: blueprint.materials, missing, supply });
       check();
-      return startBlueprintBuild(window, { dimension, targets, allowBreaking: args.allowBreaking === true }, {
+      return startBlueprintBuild(window, { dimension, targets, allowPartial, allowBreaking: args.allowBreaking === true }, {
         signal: controller.signal,
         timeoutMs: Math.max(1, deadline - Date.now()),
         onStarted: async (operation) => {
@@ -256,11 +291,31 @@ export async function runBlueprintBuild(window, args, {
         },
       });
     };
-    let result = await startBuilding(await prepareMaterials());
-    if (result.ok === false && woodApi && result.executionError === "背包中没有指定的放置物品") {
+    let result = await startBuilding(allowPartial ? {} : await prepareMaterials());
+    if (!allowPartial && result.ok === false && woodApi && result.executionError === "背包中没有指定的放置物品") {
       result = await startBuilding(await prepareMaterials());
     }
     if (result.ok === false) throw new Error(result.executionError || "蓝图建造失败");
+    if (result.blueprint?.state === "partial") {
+      const { completed, remaining, placed, missing, awaitingSupport, awaitingAccess, awaitingState, remoteAirRejected, message } = result.blueprint;
+      const progress = { total, completed, remaining, placedThisRun: placed, phase: "partial", missing, awaitingSupport, awaitingAccess, awaitingState };
+      if (awaitingSupport > 0) {
+        progress.supportExplanation = `${awaitingSupport} 块缺少可用的相邻放置面，或当前状态仍需支撑。`;
+        if (remoteAirRejected) {
+          progress.supportExplanation += " 此次联机浮空放置未获确认，剩余方块继续按普通放置处理。";
+        } else if (remoteAirRejected === undefined) {
+          const state = await getState(window).catch(() => null);
+          if (state?.serverAddress) progress.supportExplanation += " 当前运行的 Mod 版本仅在单机创造模式支持浮空放置。";
+        }
+      }
+      if (taskState) await taskState.update(task.id, {
+        status: "paused",
+        progress: { ...live.progress, ...progress },
+        failure: { failed: false, retryable: true, score: 0.5, reason: progress.supportExplanation ? `${message}。${progress.supportExplanation}` : message, category: "partial" },
+      });
+      eventQueue?.publish?.("agent.task_finished", { taskId: task.id, kind: "blueprint_build", status: "paused", ...progress }, { windowId: window.id });
+      return { ok: true, state: "partial", taskId: task.id, blueprint: blueprint.name, ...progress, message };
+    }
     const completed = Number(result.blueprint?.completed ?? total);
     const finished = { ok: true, taskId: task.id, blueprint: blueprint.name, origin: blueprint.origin, rotation: blueprint.rotation, total, placed: completed, materials: blueprint.materials, supply, stateVerification: "mod_block_state_readback" };
     if (taskState) await taskState.update(task.id, { status: "succeeded", finishedAt: new Date().toISOString(), progress: { ...live.progress, total, completed, remaining: 0, phase: "completed", supply }, failure: null });
@@ -281,14 +336,14 @@ export async function runBlueprintBuild(window, args, {
 export function registerBlueprintTools(registry, { taskState = null, eventQueue = null, activeTasks = new Map(), woodApi, report } = {}) {
   registry.register({
     name: "minecraft_blueprints",
-    description: "列出后端允许目录中可用的 .litematic 文件名。开始建造前应先调用此工具，使用返回的实际文件名。",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+    description: "列出允许目录中的 .litematic 相对路径。已知文件名时传 fileName 精确查找同名文件，使用返回的相对路径建造。",
+    parameters: { type: "object", properties: { fileName: { type: "string", minLength: 1, maxLength: 512 } }, additionalProperties: false },
     readOnly: true,
-    handler: () => listLitematicNames(),
+    handler: (args, context) => listLitematicNames({ window: context.window, fileName: args.fileName }),
   });
   registry.register({
     name: "minecraft_build_blueprint",
-    description: "按指定 .litematic 蓝图建造。缺少原木、菌柄或对应木板时，会在施工点附近采集和合成所需木料，核验背包后继续施工。必须先观察获得 dimension 和明确 origin。",
+    description: "按指定 .litematic 相对路径建造，需要明确 origin 和 dimension。默认用现有材料打印，缺料方块跳过。state=partial 表示任务暂停，汇报完成数量、缺料及 supportExplanation。打印已加载投影时先查询选中项，用 schematicPath 作为 name，传 placementId 和放置参数。只支持未旋转、未镜像且子区域未修改的投影。",
     parameters: BUILD_SCHEMA,
     timeoutMs: 15 * 60_000,
     handler: (args, context) => runBlueprintBuild(context.window, args, { taskState, eventQueue, signal: context.signal, activeTasks, woodApi, report }),

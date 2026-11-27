@@ -37,7 +37,7 @@ export function createRouter(context, { importPage = (page) => import(`/pages/${
       if (active) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     });
-    document.title = `Minecraft AI · ${route?.title ?? "页面不存在"}`;
+    document.title = `ControlMe · ${route?.title ?? "页面不存在"}`;
     document.querySelector("#breadcrumbTitle").textContent = route?.title ?? "页面不存在";
     document.querySelector("#pageTitle").textContent = route?.title ?? "页面不存在";
     document.querySelector("#pageDescription").textContent = route?.description ?? "请通过侧边栏选择页面。";
