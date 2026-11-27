@@ -2,22 +2,28 @@
 
 这是一个基于 **Fabric 客户端 Mod + 本地 API** 的 Minecraft 控制台。网页只负责展示和提交操作，窗口发现、认证、消息校验和 Minecraft 主线程执行都在后端完成。
 
+ControlMe 可以在游戏聊天中用 `@触发名称` 回答问题，也能按请求执行跟随、采集、合成、蓝图建造和游戏内战斗。对话、模型请求和技能执行结果可在控制台的「对话追踪」查看。
+
 ## 当前版本
 
 - Minecraft Java 版：26.1、26.1.1、26.1.2、26.2、26.3
 - Fabric Loader 和对应 Minecraft 版本的 Fabric API
-- Java：25
-- 传输：仅监听 `127.0.0.1`
+- Java 25，构建 Mod 需要 JDK 25
+- 控制台使用 Node.js 和 npm，下方命令以 Node.js 22 和 PowerShell 为例
+- 控制台默认监听 `127.0.0.1:3210`，Mod API 监听回环地址
 
 ## 启动控制台
 
-首次启动或更新依赖后，在项目目录执行 `npm install`（千问实时 TTS 使用 `ws` WebSocket 客户端）。
+先将对应版本的 ControlMe JAR 和 Fabric API 放入 Minecraft 实例的 `mods` 目录，再启动游戏。[构建和安装 Fabric Mod](#构建和安装-fabric-mod)
 
-```bat
-F:\Project\ControlMe\ControlMe-dashboard.cmd
+在仓库根目录安装依赖并启动控制台。
+
+```powershell
+npm ci
+npm start
 ```
 
-然后打开 <http://127.0.0.1:3210>。控制台会读取游戏日志中的聊天信息，并通过 Mod API 发送聊天消息。
+Windows 下也可以运行 `./ControlMe-dashboard.cmd`。打开 <http://127.0.0.1:3210> 后，在顶部选中游戏窗口。需要 AI 回复时，在「设置」中保存模型配置并开启自动回复，然后在游戏里发送 `@ControlMe 你好`（使用配置的触发名称）。
 
 网页使用独立路由，支持直接访问、刷新和浏览器前进/后退：
 
@@ -29,6 +35,7 @@ F:\Project\ControlMe\ControlMe-dashboard.cmd
 | `/automation` | 自动回复运行状态、挖矿和跟随任务 |
 | `/world` | 当前窗口的环境与背包状态 |
 | `/settings` | AI 模型、自动回复及语音配置 |
+| `/parameters` | 水平和垂直扫描范围、寻矿破块上限及挖掘模式 |
 | `/knowledge` | 知识条目管理 |
 | `/experiences` | 经验提交、审核和批量管理 |
 
@@ -92,7 +99,7 @@ AI 工具模式调用 `minecraft_command`，参数为 `{"command":"/tpa SomePlay
 
 调试接口 `POST /api/skills/minecraft_command` 接收 `{"windowId":"<窗口 ID>","command":"/tpa SomePlayer"}`，多窗口时必须指定目标。后端校验参数和当前指令限制。成功返回 `submitted: true` 只表示客户端已提交，实际游戏效果以服务器反馈为准，超时或结果不确定时不要自动重试。
 
-**需要更新 Mod 并完全退出、重启 Minecraft，同时重启 Node 控制台。** 构建命令为 `python ControlMe-Mod/compile-manual.py`，随后运行 `ControlMe-Mod/package-manual.ps1` 生成 JAR。验证：`node --test tests/minecraft-command.test.mjs tests/web-routing.test.mjs`、`python tests/test_command_bridge.py`。
+客户端需要加载包含 `/command` 接口的 ControlMe JAR。验证命令为 `node --test tests/minecraft-command.test.mjs tests/web-routing.test.mjs` 和 `python tests/test_command_bridge.py`。
 
 ## 本地开发调试
 
@@ -115,8 +122,6 @@ $env:CONTROLME_BLUEPRINT_DIR = 'G:\Game\你的实例\.minecraft\schematics'
 npm run dev
 ```
 
-蓝图建造遇到缺料时，会在施工地点水平 64 格内补采缺少的原木、菌柄，并用同种木料合成木板。背包核验后继续建造，补木阶段会在对话追踪中显示。每次建造最多自动补采 256 根原木。
-
 验证服务是否启动：
 
 ```powershell
@@ -136,11 +141,13 @@ src/
   bench/          Numen Bench 数据加载器
 tests/            Node、Python 和 Java 回归测试
 web/              控制台页面
-ControlMe-Mod/ Fabric 客户端 Mod 工程
-minecraft-numen/  独立的 Numen Gradle 工程
+ControlMe-Mod/    Fabric 客户端 Mod 工程
+data/blueprints/  示例蓝图与默认蓝图目录
+data/numen-bench/  转换后的 Numen Bench 场景数据
+scripts/          Mod 构建产物安装脚本
 ```
 
-根目录只保留 Node 启动入口、项目配置和说明文档；Mod 安装脚本位于 `scripts/install-mod.ps1`。
+Git 忽略仓库根目录的 `logs/`、`media/`，以及本地运行配置、追踪记录、伴侣记忆、依赖和 Mod 构建产物。Numen Bench 的来源和版本差异见 [data/numen-bench/README.md](data/numen-bench/README.md)。
 
 ## 多窗口
 
@@ -168,8 +175,8 @@ minecraft-numen/  独立的 Numen Gradle 工程
 
 命令行查看窗口：
 
-```bat
-node F:\Project\ControlMe\ControlMe-chat-bridge.mjs windows
+```powershell
+node ./ControlMe-chat-bridge.mjs windows
 ```
 
 ## 构建和安装 Fabric Mod
@@ -183,13 +190,13 @@ cd ControlMe-Mod
 
 构建产物位于 `ControlMe-Mod\build\<Minecraft版本>\libs\ControlMe-<Minecraft版本>-0.3.0.jar`。将对应的 JAR 和同版本的 Fabric API 放入客户端实际使用的 `<gameDir>\mods`，并移出其中旧版的 ControlMe JAR。PCL 开启版本隔离时，`<gameDir>` 是对应的版本目录。
 
-在项目根目录也可用安装脚本替换并备份旧 JAR。
+完全退出 Minecraft 后，可在项目根目录用安装脚本替换并备份旧 JAR。脚本会核对安装前后的 SHA-256。
 
 ```powershell
 .\scripts\install-mod.ps1 -MinecraftVersion '26.3' -ModsDirectory 'G:\path\to\26.3\mods'
 ```
 
-替换 JAR 后完全退出并重新启动 Minecraft。控制台的窗口标题会显示当前游戏版本。
+安装后重新启动 Minecraft。控制台的窗口标题会显示当前游戏版本。
 
 ## API
 
@@ -204,7 +211,7 @@ cd ControlMe-Mod
 
 ## AI 自动回复
 
-打开控制台左侧的“设置”，填写 Base URL、API Key、模型、触发名称和系统提示词，然后启用自动回复。后端会实时增量读取游戏聊天日志；当消息包含 `@触发名称` 时，调用 OpenAI 兼容的 `/chat/completions` 接口，并把返回文本发送到选定的 Minecraft 窗口。
+打开控制台左侧的「设置」，选择 LLM 接口格式，填写 Base URL、API Key、模型、触发名称和系统提示词，然后启用自动回复。支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。后端增量读取游戏聊天日志，收到 `@触发名称` 消息后按配置处理，并将回复发送到选定的 Minecraft 窗口。
 
 配置保存在项目目录的 `data\auto-reply.json`，API Key 不会通过网页接口明文返回。后端会校验 URL、模型、提示词长度、消息长度、换行和目标窗口。只有一个窗口在线时，自动回复直接使用该窗口，游戏重启后也无需重新保存。多个窗口在线时，在顶部切换「操作窗口」会保存自动回复的目标。如果浏览器恢复的选择与后端绑定不一致，可以点击「将当前窗口用于自动回复」同步。顶部没有选中窗口时，保存设置会保留原有的绑定。
 
@@ -241,7 +248,9 @@ Agent 技能协议见 [skill.md](skill.md)。当前技能包括：`minecraft_inv
 
 聊天中的 `@ControlMe 开始挖矿` 或 `@ControlMe 挖 8 块铁矿` 由后端直接启动后台寻矿（使用已配置的触发名）。它按矿簇和站位覆盖量选择路线，到达后复扫确认，结束时按背包增量回报。扫描受「参数设置」上限约束。用 `@ControlMe 停止挖矿` 取消，或用 `@ControlMe 挖附近` 显式使用旧版近距离模式。
 
-自动寻矿从当前站位批量估算局部路径，按「走路、开路、挖掘、拾取的预计总耗时 ÷ 预计可采矿块数」选站。走路路线避开未加载区块、液体和危险落点，跳跃与落地计入预计耗时。只估算能明确露出目标的单块遮挡；行动前核验，挖开后重算。任务进度保留所选站位和评分明细。此功能需要同时更新 Mod 与控制台后端。
+「参数设置」可分别调整水平和垂直扫描上限。最大挖掘方块数合计矿石和开路方块，填 `0` 表示不限破块数量，保存后对新任务生效。「开启穿墙挖掘」允许尝试交互范围内被遮挡的方块，操作仍由服务器裁定。「暴力挖矿」让寻矿按路线长度选路，并用合适的工具挖开路径上的方块。
+
+默认的自动寻矿从当前站位批量估算局部路径，按「走路、开路、挖掘、拾取的预计总耗时 ÷ 预计可采矿块数」选站。走路路线避开未加载区块、液体和危险落点，跳跃与落地计入预计耗时。只估算能明确露出目标的单块遮挡；行动前核验，挖开后重算。任务进度保留所选站位和评分明细。此功能需要同时更新 Mod 与控制台后端。
 
 自动寻矿会比较绕行与清除附近挡路方块后的完整路线耗时，把破坏方块的时间计入成本。只有预计明显省时，且经过 Mod 复核，才会逐块清理、重新规划；普通路线走不通时仍可有限开路。开路仅考虑可见、够得着的普通挡路方块，每次任务最多八块。探索航点按实际距离计算，对角移动也遵守单次 32 格的限制。单个航点超距或区块未加载时改试其他航点。
 
@@ -265,11 +274,17 @@ Mod 在客户端主线程执行方块交互。在交互距离内，挖掘和放�
 
 新增 `minecraft_teleport` 传送技能。玩家在聊天中发送 `@ControlMe 传送到我这里来`、`@ControlMe tp 到我这里` 或 `@ControlMe 传送过来` 时，后端从聊天前缀解析真实玩家 ID，并通过 Mod 发送 `/tpa 玩家ID`。不会接受消息正文中的任意目标 ID，也不会执行疑问句或取消指令。接口为 `POST /api/skills/minecraft_teleport`，参数为 `windowId` 和经过后端校验的 `targetName`。
 
-验证命令：`node --test tests/follow.test.mjs`、`python tests/test_follow_navigation.py`；Mod 编译：`python ControlMe-Mod/compile-manual.py`。
+验证命令为 `node --test tests/follow.test.mjs` 和 `python tests/test_follow_navigation.py`。
+
+## 游戏内战斗与切磋
+
+启用自动回复后，可以发送 `@ControlMe 清理附近的怪`、`@ControlMe 用弩射那只骷髅` 或 `@ControlMe 停止战斗`。后端根据窗口、维度和实体标识校验目标，Mod 执行战斗并返回各目标的结果。
+
+多人游戏中可用 `@ControlMe 来跟我打一架` 邀请切磋。Mod 先核验聊天发送者，后端再判断邀约，目标绑定到发出邀约的玩家。赛后回复依据游戏确认的结果生成。可在「对话追踪」查看开场、执行和赛后结果。
 
 ## 日志路径
 
-默认日志使用当前整合包的 `logs\latest.log`。如果启动器目录不同，可以设置 `CONTROLME_LOG_PATH`；控制台端口可通过 `CONTROLME_DASHBOARD_PORT` 修改。
+自动回复优先读取所选窗口登记的 `<gameDir>\logs\latest.log`。未取得窗口日志路径时，会使用 `CONTROLME_LOG_PATH` 或代码中的默认整合包路径。控制台端口可通过 `CONTROLME_DASHBOARD_PORT` 修改。
 
 ## 统一事件与任务状态
 
@@ -314,3 +329,11 @@ Node 后端会逐条解析命令，映射到现有技能执行器，并重新执
 Mod 在主线程校验材料、背包空间、维度、容器和任务互斥，通过原版协议填料、取出并读回背包。合成任务接入统一事件/状态和取消机制，失败后不自动重放；取消时保留已完成产物，无法安全回收的材料通过 `recoveryRequired` 提示检查。
 
 接口、限制和验证说明见 [自动合成说明](docs/crafting.md) 与 [技能协议](skill.md)。替换 Mod 后需完全退出并重启 Minecraft，同时重启 Node 控制台。
+
+## 蓝图建造与 Litematica 投影
+
+建造工具读取 `.litematic` 文件，默认扫描 `data/blueprints/`，也会查找所选游戏实例的 `schematics`。可以用 `CONTROLME_BLUEPRINT_DIR` 或 `CONTROLME_BLUEPRINT_DIRS` 指定其他目录。
+
+客户端装有 Litematica 并选中投影后，可在聊天中发送 `@ControlMe 打印投影`。后端会复核投影、蓝图文件、原点和维度。当前支持整体无旋转、无镜像且子区域未修改的投影。
+
+施工默认使用背包材料，缺料或等待支撑的方块会暂时跳过。补齐材料后可续跑，任务会跳过已符合蓝图的方块。明确要求备齐材料再开工时，后端可在施工点水平 64 格内补采原木或菌柄，并用同种木料合成木板。单次建造的补采上限为 256 根。[蓝图建造说明](docs/blueprint-building.md)
